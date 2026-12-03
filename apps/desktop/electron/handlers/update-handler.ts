@@ -5,6 +5,7 @@ import { autoUpdater } from 'electron-updater'
 import { app } from 'electron'
 import type { IpcMain, BrowserWindow } from 'electron'
 import { sendToWindow } from '../utils/window'
+import { readSecret } from './safeStorage'
 
 /**
  * Secure Auto-Update Handler for Kalynt
@@ -34,11 +35,21 @@ interface UpdateProgress {
 
 let updateCheckInProgress = false
 let downloadInProgress = false
+let updateDownloaded = false
 let installing = false
 let startupCheckTimer: NodeJS.Timeout | null = null
 let periodicCheckTimer: NodeJS.Timeout | null = null
 /** Kept so every later check uses it; configuring without a token would drop it. */
 let configuredToken: string | undefined
+
+function loadStoredUpdateToken(): string | undefined {
+    try {
+        const stored = readSecret(app.getPath('userData'), 'github-update-token')
+        return stored && stored.trim() ? stored.trim() : undefined
+    } catch {
+        return undefined
+    }
+}
 
 /** Clears scheduled auto-update timers; called on app shutdown. */
 export function disposeAutoUpdater(): void {
@@ -74,8 +85,15 @@ const describe = (info: { version: string; releaseNotes?: unknown; releaseDate?:
 /**
  * Configure auto-updater with security settings
  */
-function configureAutoUpdater(githubToken: string | undefined = configuredToken) {
-    configuredToken = githubToken
+function configureAutoUpdater(githubToken?: string | null) {
+    if (githubToken === null) {
+        configuredToken = undefined
+    } else if (typeof githubToken === 'string') {
+        configuredToken = githubToken
+    } else {
+        configuredToken = loadStoredUpdateToken() ?? configuredToken
+    }
+    const activeToken = configuredToken
     // Enable logging
     autoUpdater.logger = updateLogger as any
 
@@ -93,24 +111,25 @@ function configureAutoUpdater(githubToken: string | undefined = configuredToken)
     // Get current version string
     const version = autoUpdater.currentVersion.version
     const isPrerelease = version.includes('-alpha') || version.includes('-beta') || version.includes('-rc')
-    
-    // Set update channel (latest, beta, alpha, etc.)
-    const channel = process.env.UPDATE_CHANNEL || (isPrerelease ? 'beta' : 'latest')
+
+    // Ignore environment overrides in packaged builds to prevent update feed hijacking.
+    const envChannel = app.isPackaged ? undefined : process.env.UPDATE_CHANNEL
+    const channel = envChannel || (isPrerelease ? 'beta' : 'latest')
     autoUpdater.channel = channel
 
     // Allow prerelease if channel is not 'latest' OR if current version is a prerelease
     autoUpdater.allowPrerelease = channel !== 'latest' || isPrerelease
 
     // Configure GitHub repository
-    const owner = process.env.GITHUB_REPO_OWNER || 'Hermes-Lekkas'
-    const repo = process.env.GITHUB_REPO_NAME || 'Kalynt'
+    const owner = (app.isPackaged ? undefined : process.env.GITHUB_REPO_OWNER) || 'Hermes-Lekkas'
+    const repo = (app.isPackaged ? undefined : process.env.GITHUB_REPO_NAME) || 'Kalynt'
 
     autoUpdater.setFeedURL({
         provider: 'github',
         owner,
         repo,
         private: false,
-        token: githubToken || undefined
+        token: activeToken || undefined
     })
     
     // Explicitly set the channel again on the updater instance
@@ -145,7 +164,7 @@ export function registerUpdateHandlers(
         try {
             if (!token || token.trim() === '') {
                 console.log('[Update] No token provided, using public access only')
-                configureAutoUpdater(undefined)
+                configureAutoUpdater(null)
                 return { success: true, message: 'Using public access for updates' }
             }
 
@@ -255,27 +274,29 @@ export function registerUpdateHandlers(
      * Download update
      */
     ipcMain.handle('update:download', async () => {
-        try {
-            if (downloadInProgress) {
-                return {
-                    success: false,
-                    error: 'Download already in progress'
-                }
+        if (downloadInProgress) {
+            return {
+                success: false,
+                error: 'Download already in progress'
             }
+        }
 
-            downloadInProgress = true
+        downloadInProgress = true
+        updateDownloaded = false
+        try {
             console.log('[Update] Starting update download...')
 
             await autoUpdater.downloadUpdate()
 
             return { success: true }
         } catch (error) {
-            downloadInProgress = false
             console.error('[Update] Download error:', error)
             return {
                 success: false,
                 error: error instanceof Error ? error.message : String(error)
             }
+        } finally {
+            downloadInProgress = false
         }
     })
 
@@ -283,16 +304,37 @@ export function registerUpdateHandlers(
      * Install update and restart app
      */
     ipcMain.handle('update:install', async () => {
+        if (!updateDownloaded) {
+            return {
+                success: false,
+                error: 'No downloaded update is ready to install'
+            }
+        }
+        if (installing) {
+            return {
+                success: false,
+                error: 'Update installation is already in progress'
+            }
+        }
         try {
             console.log('[Update] Installing update and restarting...')
 
             installing = true
             setImmediate(() => {
-                autoUpdater.quitAndInstall(false, true)
+                try {
+                    autoUpdater.quitAndInstall(false, true)
+                } catch (err) {
+                    installing = false
+                    console.error('[Update] quitAndInstall failed:', err)
+                    sendToWindow(getMainWindow(), 'update:error', {
+                        message: err instanceof Error ? err.message : String(err)
+                    })
+                }
             })
 
             return { success: true }
         } catch (error) {
+            installing = false
             console.error('[Update] Install error:', error)
             return {
                 success: false,
@@ -318,7 +360,8 @@ export function registerUpdateHandlers(
         return {
             success: true,
             checking: updateCheckInProgress,
-            downloading: downloadInProgress
+            downloading: downloadInProgress,
+            downloaded: updateDownloaded
         }
     })
 
@@ -334,10 +377,12 @@ function setupAutoUpdaterEvents(getMainWindow: () => BrowserWindow | null) {
     autoUpdater.on('checking-for-update', () => send('update:checking'))
     autoUpdater.on('update-available', info => {
         console.log('[Update] Update available:', info.version)
+        updateDownloaded = false
         send('update:available', describe(info))
     })
     autoUpdater.on('update-not-available', info => {
         updateCheckInProgress = false
+        updateDownloaded = false
         send('update:not-available', { version: info.version })
     })
     autoUpdater.on('download-progress', p => {
@@ -347,6 +392,7 @@ function setupAutoUpdaterEvents(getMainWindow: () => BrowserWindow | null) {
     autoUpdater.on('update-downloaded', info => {
         console.log('[Update] Update downloaded:', info.version)
         downloadInProgress = false
+        updateDownloaded = true
         send('update:downloaded', describe(info))
     })
     autoUpdater.on('error', error => {
@@ -364,6 +410,7 @@ function setupAutoUpdaterEvents(getMainWindow: () => BrowserWindow | null) {
 export async function initializeAutoUpdater(_mainWindow: BrowserWindow) {
     try {
         disposeAutoUpdater()
+        configureAutoUpdater()
 
         const runScheduledCheck = async (label: string) => {
             if (updateCheckInProgress || downloadInProgress || installing) return

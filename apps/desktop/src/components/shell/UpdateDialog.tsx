@@ -34,7 +34,9 @@ export function UpdateDialog() {
     const title = status === 'downloaded' ? 'Update ready to install'
         : status === 'error' ? 'The update could not be completed'
             : status === 'downloading' ? 'Downloading update'
-                : 'An update is available'
+                : status === 'checking' ? 'Checking for updates'
+                    : status === 'not-available' || status === 'idle' ? 'You are up to date'
+                        : 'An update is available'
 
     const footer = status === 'error' ? (
         <>
@@ -48,6 +50,13 @@ export function UpdateDialog() {
         </>
     ) : status === 'downloading' ? (
         <Button variant="ghost" onClick={close}>Hide</Button>
+    ) : status === 'checking' ? (
+        <Button variant="ghost" onClick={close}>Close</Button>
+    ) : status === 'not-available' || status === 'idle' ? (
+        <>
+            <Button variant="ghost" onClick={close}>Close</Button>
+            <Button variant="primary" onClick={() => checkForUpdates()}>Check again</Button>
+        </>
     ) : (
         <>
             <Button variant="ghost" onClick={() => dismissUpdate()}>Skip this version</Button>
@@ -59,6 +68,10 @@ export function UpdateDialog() {
         <Dialog open size="md" title={title} onClose={close} footer={footer}>
             {status === 'error' ? (
                 <p className="update-dialog__error selectable">{error || 'Something interrupted the update. Check your connection and try again.'}</p>
+            ) : status === 'checking' ? (
+                <p className="update-dialog__note">Checking for a newer version of Kalynt…</p>
+            ) : status === 'not-available' || status === 'idle' ? (
+                <p className="update-dialog__note">Kalynt {currentVersion} is the latest available version.</p>
             ) : (
                 <>
                     <dl className="update-dialog__versions">

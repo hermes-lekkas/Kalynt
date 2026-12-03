@@ -2,7 +2,6 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import * as os from 'node:os'
-import { nativeHelperService } from '../native-helper-service'
 import { PerformanceMode } from './MemoryAccelerator'
 
 /**
@@ -26,25 +25,12 @@ export interface InferenceOptimization {
  */
 export class ComputeAccelerator {
     private mode: PerformanceMode = PerformanceMode.BALANCED
-    private isNativeSupported: boolean = false
-
-    constructor() {
-        this.isNativeSupported = nativeHelperService.isAvailable()
-    }
 
     public setPerformanceMode(mode: PerformanceMode) {
         this.mode = mode
         this.applyProcessPriorities()
     }
 
-    /**
-     * Adjusts this process's OS priority to match the mode.
-     * Windows priority classes are freely reversible. Unix niceness can only
-     * be lowered — restoring it needs privileges — so on macOS/Linux only
-     * attempts to *raise* priority are made (a failed raise leaves the current
-     * priority); power saving there comes from threads/batch/draft tuning
-     * instead. The macOS native helper propagates the hint to its children.
-     */
     private applyProcessPriorities(): void {
         const p = os.constants.priority
         const target = this.mode === PerformanceMode.HIGH_PERFORMANCE
@@ -59,11 +45,6 @@ export class ComputeAccelerator {
             }
         } catch {
             // Raising priority needs privileges; keep the current priority.
-        }
-        if (this.isNativeSupported) {
-            nativeHelperService
-                .request('process:set-priority', { priority: target === p.PRIORITY_HIGH ? 'high' : 'normal' })
-                .catch(() => undefined)
         }
     }
 
@@ -88,10 +69,7 @@ export class ComputeAccelerator {
     /**
      * Offloads heavy computation to the native helper if possible.
      */
-    public async runNativeTask(taskName: string, params: any) {
-        if (this.isNativeSupported) {
-            return nativeHelperService.request(`compute:${taskName}`, params)
-        }
+    public async runNativeTask(_taskName: string, _params: any) {
         throw new Error('Native compute acceleration not available')
     }
 

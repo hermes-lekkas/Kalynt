@@ -75,19 +75,27 @@ class FileWatcher {
         self.callback = callback
     }
 
-    func start() {
+    deinit {
+        stop()
+    }
+
+    func start(queue: DispatchQueue) {
         stop()
 
         let paths = [path] as CFArray
         var context = FSEventStreamContext(version: 0, info: UnsafeMutableRawPointer(Unmanaged.passUnretained(self).toOpaque()), retain: nil, release: nil, copyDescription: nil)
 
-        let streamCallback: FSEventStreamCallback = { (stream, contextInfo, numEvents, eventPaths, eventFlags, eventIds) in
-            let watcher = Unmanaged<FileWatcher>.fromOpaque(contextInfo!).takeUnretainedValue()
-            let paths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as! [String]
+        let streamCallback: FSEventStreamCallback = { (_, contextInfo, numEvents, eventPaths, eventFlags, _) in
+            guard let contextInfo = contextInfo else { return }
+            let watcher = Unmanaged<FileWatcher>.fromOpaque(contextInfo).takeUnretainedValue()
+            guard let paths = Unmanaged<CFArray>.fromOpaque(eventPaths).takeUnretainedValue() as? [String] else {
+                return
+            }
 
             // RAM: Wrap callback dispatch in autoreleasepool to prevent ARC object accumulation
             autoreleasepool {
-                for i in 0..<numEvents {
+                let count = min(numEvents, paths.count)
+                for i in 0..<count {
                     watcher.callback(paths[i], eventFlags[i])
                 }
             }
@@ -100,11 +108,12 @@ class FileWatcher {
             paths,
             FSEventStreamEventId(kFSEventStreamEventIdSinceNow),
             0.3, // RAM: Increased from 0.1s to 0.3s — reduces callback frequency & ARC pressure
-            UInt32(kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
+            UInt32(kFSEventStreamCreateFlagUseCFTypes | kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer)
         )
 
-        FSEventStreamSetDispatchQueue(stream!, DispatchQueue.main)
-        FSEventStreamStart(stream!)
+        guard let activeStream = stream else { return }
+        FSEventStreamSetDispatchQueue(activeStream, queue)
+        FSEventStreamStart(activeStream)
     }
 
     func stop() {
@@ -152,6 +161,7 @@ class InferenceEngine {
 // MARK: - Helper Core
 
 class KalyntHelper {
+    private let workQueue = DispatchQueue(label: "com.kalynt.helper.serial")
     private var watchers: [String: FileWatcher] = [:]
     private var inferenceEngine: InferenceEngine?
     private var buffer = Data()
@@ -168,11 +178,24 @@ class KalyntHelper {
         // RAM: Set up macOS memory pressure handler
         setupMemoryPressureMonitoring()
 
-        FileHandle.standardInput.readabilityHandler = { handle in
+        FileHandle.standardInput.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            if data.isEmpty { return }
-            self.buffer.append(data)
-            self.processBuffer()
+            if data.isEmpty {
+                handle.readabilityHandler = nil
+                self?.workQueue.async {
+                    for watcher in self?.watchers.values ?? Dictionary<String, FileWatcher>().values {
+                        watcher.stop()
+                    }
+                    self?.watchers.removeAll()
+                    exit(0)
+                }
+                return
+            }
+            self?.workQueue.async {
+                guard let self = self else { return }
+                self.buffer.append(data)
+                self.processBuffer()
+            }
         }
 
         RunLoop.current.run()
@@ -182,7 +205,7 @@ class KalyntHelper {
     private func setupMemoryPressureMonitoring() {
         memoryPressureSource = DispatchSource.makeMemoryPressureSource(
             eventMask: [.warning, .critical],
-            queue: .main
+            queue: workQueue
         )
         memoryPressureSource?.setEventHandler { [weak self] in
             guard let self = self else { return }
@@ -277,10 +300,15 @@ class KalyntHelper {
             process.arguments = ["SPDisplaysDataType", "-json"]
             let pipe = Pipe()
             process.standardOutput = pipe
-            try? process.run()
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                stats["gpu"] = json
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                    stats["gpu"] = json
+                }
+            } catch {
+                // Ignore unavailable system_profiler
             }
         }
         #endif
@@ -311,7 +339,7 @@ class KalyntHelper {
         }
 
         watchers[watcherId] = watcher
-        watcher.start()
+        watcher.start(queue: workQueue)
 
         sendResult(id: id, result: ["status": "watching", "path": path, "watcherId": watcherId])
     }

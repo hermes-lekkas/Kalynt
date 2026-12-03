@@ -42,10 +42,10 @@ export function ResourceMeter() {
                 onClick={() => setOpen(o => !o)}
                 aria-expanded={open}
                 title="System resources"
+                aria-label="System resources"
             >
                 <Activity size={12} aria-hidden />
-                <span className="resource-meter__stat">CPU {stats.cpu === null ? '–' : `${Math.round(stats.cpu)}%`}</span>
-                <span className="resource-meter__stat">RAM {ram === undefined ? '–' : `${Math.round(ram * 100)}%`}</span>
+                {high && <span className="resource-meter__stat">High usage</span>}
             </button>
             <Popover open={open} onClose={() => setOpen(false)} anchor={triggerRef.current} placement="top-end" width={300} ariaLabel="System resources">
                 <div className="resource-pop">

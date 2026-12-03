@@ -354,8 +354,7 @@
         max-width: 180px;
     }
 
-    .ws-switcher__folder,
-    .peers-indicator > svg + .peers-indicator__text {
+    .ws-switcher__folder {
         display: none;
     }
 

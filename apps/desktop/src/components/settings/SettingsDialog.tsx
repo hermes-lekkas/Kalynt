@@ -2,11 +2,12 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
-import { Cpu, Gauge, Info, Network, Palette, ShieldCheck, TriangleAlert, Users } from 'lucide-react'
+import { Cpu, Gauge, Info, Network, Palette, Plug, ShieldCheck, TriangleAlert, Users } from 'lucide-react'
 import { useAppStore } from '../../stores/appStore'
 import { Dialog, RegionBoundary, SearchInput, Spinner } from '../ui'
 import { GeneralSettings } from './GeneralSettings'
 import { ModelsSettings } from './ModelsSettings'
+import { McpSettings } from './McpSettings'
 import { SecuritySettings } from './SecuritySettings'
 import { MembersSettings } from './MembersSettings'
 import { NetworkSettings } from './NetworkSettings'
@@ -16,7 +17,7 @@ import './settings.css'
 
 const PerformanceSettings = lazy(() => import('./PerformanceSettings'))
 
-type PageId = 'general' | 'models' | 'security' | 'members' | 'network' | 'performance' | 'advanced' | 'about'
+type PageId = 'general' | 'models' | 'mcp' | 'security' | 'members' | 'network' | 'performance' | 'advanced' | 'about'
 
 // Older code opens settings with these tab names.
 const LEGACY: Record<string, PageId> = {
@@ -47,7 +48,13 @@ const PAGES: Page[] = [
         id: 'models',
         label: 'Models and keys',
         icon: <Cpu size={15} />,
-        keywords: ['ai', 'llm', 'local model', 'download', 'ollama', 'lm studio', 'server', 'cloud', 'api key', 'openai', 'anthropic', 'claude', 'gemini']
+        keywords: ['ai', 'llm', 'local model', 'download', 'ollama', 'lm studio', 'server', 'cloud', 'api key', 'openai', 'anthropic', 'claude', 'gemini', 'routing', 'autocomplete', 'fim']
+    },
+    {
+        id: 'mcp',
+        label: 'MCP Servers',
+        icon: <Plug size={15} />,
+        keywords: ['mcp', 'model context protocol', 'tools', 'servers', 'stdio', 'http', 'integrations', 'agent']
     },
     {
         id: 'security',
@@ -103,11 +110,14 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
     const [page, setPage] = useState<PageId>(() => resolveRequestedPage(settingsTab, pages) ?? 'general')
     const [filter, setFilter] = useState('')
 
-    // Sync active page whenever settingsTab updates while the dialog is already open.
+    // Sync active page whenever settingsTab updates, then clear it so changing spaces doesn't snap back.
     useEffect(() => {
         const next = resolveRequestedPage(settingsTab, pages)
-        if (next) setPage(next)
-    }, [settingsTab, pages])
+        if (next) {
+            setPage(next)
+            setSettingsTab(null)
+        }
+    }, [settingsTab, pages, setSettingsTab])
 
     // Fall back to General if the active page requires a workspace that was closed.
     useEffect(() => {
@@ -176,6 +186,7 @@ export default function SettingsDialog({ onClose }: { onClose: () => void }) {
                     <RegionBoundary name={pages.find(p => p.id === page)?.label ?? 'Settings'} key={page}>
                         {page === 'general' && <GeneralSettings />}
                         {page === 'models' && <ModelsSettings />}
+                        {page === 'mcp' && <McpSettings />}
                         {page === 'security' && <SecuritySettings />}
                         {page === 'members' && <MembersSettings onClose={close} />}
                         {page === 'network' && <NetworkSettings />}

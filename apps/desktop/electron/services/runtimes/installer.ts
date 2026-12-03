@@ -6,7 +6,7 @@
 import fs from 'fs'
 import path from 'path'
 import { execFile } from 'child_process'
-import extractZip from 'extract-zip'
+import { extractZipSafely } from '../../utils/safeZip'
 
 const isWin = process.platform === 'win32'
 
@@ -35,7 +35,7 @@ const run = (file: string, args: string[], options: { cwd?: string; env?: NodeJS
 export async function extractArchive(archive: string, dest: string, onLog?: (line: string) => void): Promise<void> {
     fs.mkdirSync(dest, { recursive: true })
     if (archiveKind(archive) === 'zip') {
-        await extractZip(archive, { dir: path.resolve(dest) })
+        await extractZipSafely(archive, path.resolve(dest))
         return
     }
     // tar detects gzip and xz by itself (GNU tar, bsdtar on macOS and Windows 10+).

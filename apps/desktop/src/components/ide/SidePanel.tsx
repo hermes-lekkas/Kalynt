@@ -4,6 +4,7 @@
  * The side bar's views stay mounted while hidden so the tree keeps its
  * expanded folders, search keeps its results, and debug keeps its watches.
  */
+import { useMemo } from 'react'
 import type { SidePanel as SidePanelId } from '../../stores/layoutStore'
 import type { FileItem } from '../../types/ide'
 import { RegionBoundary } from '../ui'
@@ -20,14 +21,16 @@ interface SidePanelProps {
     panel: SidePanelId
     visible: boolean
     folder: string | null
+    canEdit?: boolean
     indexFiles: FileItem[]
     activePath: string | null
+    focusedPath?: string | null
     reveal: { path: string; kind: 'file' | 'dir' } | null
     onRevealed: () => void
     git: GitApi
     buffers: OpenFilesApi
     runner?: RunnerApi
-    onOpenFile: (path: string, line?: number) => void
+    onOpenFile: (path: string, line?: number, column?: number) => void
     onOpenFolder: () => void
     onCloseFolder: () => void
     onRenamed: (from: string, to: string) => void
@@ -36,6 +39,10 @@ interface SidePanelProps {
 
 export function SidePanel(props: SidePanelProps) {
     const { panel, visible, folder } = props
+    const dirtyPaths = useMemo(
+        () => props.buffers.files.filter(f => f.isDirty).map(f => f.path),
+        [props.buffers.files]
+    )
 
     return (
         <>
@@ -62,14 +69,20 @@ export function SidePanel(props: SidePanelProps) {
             </div>
             <div className="side-view" hidden={panel !== 'git'}>
                 <RegionBoundary name="Source control">
-                    <GitPanel folder={folder} git={props.git} onOpenFile={path => props.onOpenFile(path)} />
+                    <GitPanel
+                        folder={folder}
+                        git={props.git}
+                        canEdit={props.canEdit}
+                        dirtyPaths={dirtyPaths}
+                        onOpenFile={path => props.onOpenFile(path)}
+                    />
                 </RegionBoundary>
             </div>
             <div className="side-view" hidden={panel !== 'debug'}>
                 <RegionBoundary name="Run and Debug">
                     <DebugPanel
                         folder={folder}
-                        activePath={props.activePath}
+                        activePath={props.focusedPath ?? props.activePath}
                         runner={props.runner}
                         onOpenFile={props.onOpenFile}
                     />
@@ -78,7 +91,7 @@ export function SidePanel(props: SidePanelProps) {
             <div className="side-view" hidden={panel !== 'outline'}>
                 <RegionBoundary name="Outline">
                     <OutlinePanel
-                        activePath={props.activePath}
+                        activePath={props.focusedPath ?? props.activePath}
                         buffers={props.buffers}
                         visible={visible && panel === 'outline'}
                         onOpenFile={props.onOpenFile}

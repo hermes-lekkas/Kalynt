@@ -307,7 +307,7 @@ export function SearchPanel({ folder, buffers, visible, onOpenMatch, canEdit: ca
                             disabled={!canEdit}
                             onChange={e => s.setReplacement(e.target.value)}
                             onKeyDown={e => {
-                                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canEdit && s.results.length > 0 && !s.replacing) {
+                                if ((e.ctrlKey || e.metaKey) && e.key === 'Enter' && canEdit && s.results.length > 0 && !s.replacing && !s.searching && !s.isStale) {
                                     e.preventDefault()
                                     void s.replaceAll()
                                 }
@@ -318,7 +318,7 @@ export function SearchPanel({ folder, buffers, visible, onOpenMatch, canEdit: ca
                             label={canEdit ? 'Replace all' : 'Replace disabled (read-only)'}
                             icon={<ReplaceAll size={14} />}
                             onClick={s.replaceAll}
-                            disabled={!canEdit || !s.results.length || s.replacing || s.isStale}
+                            disabled={!canEdit || !s.results.length || s.replacing || s.searching || s.isStale}
                         />
                     </div>
                 )}
@@ -338,7 +338,19 @@ export function SearchPanel({ folder, buffers, visible, onOpenMatch, canEdit: ca
                 </div>
             )}
             {s.searching && <ProgressBar label="Searching files" />}
-            {s.progress?.truncated && <p className="search-panel__note">Showing the first 2,000 results. Narrow the search to see the rest.</p>}
+            {s.progress?.truncated && <p className="search-panel__note">Results truncated (showing up to 2,000 matches). Narrow the search to see the rest.</p>}
+            {s.progress && (s.progress.skippedOversize > 0 || s.progress.skippedBinary > 0) && (
+                <p className="search-panel__note">
+                    Skipped {[
+                        s.progress.skippedOversize > 0
+                            ? `${s.progress.skippedOversize} large file${s.progress.skippedOversize === 1 ? '' : 's'} (>2 MB)`
+                            : null,
+                        s.progress.skippedBinary > 0
+                            ? `${s.progress.skippedBinary} binary file${s.progress.skippedBinary === 1 ? '' : 's'}`
+                            : null
+                    ].filter(Boolean).join(' and ')}.
+                </p>
+            )}
 
             {rows.length > 0 ? (
                 <VirtualList
@@ -360,7 +372,7 @@ export function SearchPanel({ folder, buffers, visible, onOpenMatch, canEdit: ca
                                         className="search-file__replace"
                                         label={canEdit ? `Replace in ${row.name}` : 'Replace disabled (read-only)'}
                                         icon={<ReplaceAll size={13} />}
-                                        disabled={!canEdit || s.replacing || s.isStale}
+                                        disabled={!canEdit || s.replacing || s.searching || s.isStale}
                                         onClick={() => s.replaceInFile(row.path)}
                                     />
                                 )}
@@ -401,7 +413,7 @@ export function SearchPanel({ folder, buffers, visible, onOpenMatch, canEdit: ca
                                             className="search-match__replace"
                                             label={canEdit ? 'Replace this match' : 'Replace disabled (read-only)'}
                                             icon={<Replace size={13} />}
-                                            disabled={!canEdit || s.replacing || s.isStale}
+                                            disabled={!canEdit || s.replacing || s.searching || s.isStale}
                                             onClick={() => s.replaceOne(row.match)}
                                         />
                                     )}

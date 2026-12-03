@@ -6,7 +6,7 @@
  * and terminal shortcuts are handled inside the terminal itself.
  */
 import { useEffect, useRef } from 'react'
-import { useLayoutStore } from '../../../stores/layoutStore'
+import { rightPanelVisible, sidebarVisible, useLayoutStore } from '../../../stores/layoutStore'
 import { hasOpenLayer } from '../../ui'
 import { AGENT_EVENTS, focusWorkspaceReplace, focusWorkspaceSearch, openProblemsPanel, type IdeActions } from './useIdeCommands'
 
@@ -24,12 +24,14 @@ export function useIdeShortcuts(enabled: boolean, actions: IdeActions) {
             const key = e.key.toLowerCase()
             const run = (fn: () => void) => { e.preventDefault(); fn() }
 
-            // The shell owns keys like Ctrl+W and Ctrl+B while the terminal has focus.
+            // The shell owns keys like Ctrl+W, Ctrl+B, and function keys (F5–F11) while the terminal has focus.
             const inTerminal = e.target instanceof Element && !!e.target.closest('.xterm')
-            if (inTerminal && !(mod && !e.altKey && (key === '`' || e.code === 'Backquote')) && !/^F\d+$/.test(e.key)) return
+            const isTerminalToggle = mod && !e.altKey && !e.shiftKey && (key === '`' || e.code === 'Backquote')
+            const isDebugFnKey = runner.isDebugging && /^F(?:[56]|10|11)$/.test(e.key)
+            if (inTerminal && !isTerminalToggle && !isDebugFnKey) return
 
-            // Explicit Alt+Mod shortcut (must come before !e.altKey guards).
-            if (mod && e.altKey && !e.shiftKey && key === 's') {
+            // Explicit Alt+Mod shortcut (must come before !e.altKey guards; exclude AltGr on European keyboards).
+            if (mod && e.altKey && !e.shiftKey && !e.getModifierState('AltGraph') && key === 's') {
                 return run(() => { if (canEdit) void files.saveAll() })
             }
             if (e.altKey && !mod && !e.shiftKey && key === 'z') {
@@ -44,7 +46,7 @@ export function useIdeShortcuts(enabled: boolean, actions: IdeActions) {
                 if (e.shiftKey && key === 'w') return run(() => { void files.closeMany() })
                 if (e.shiftKey && key === 't') return run(() => { void files.reopenClosedTab() })
                 if (!e.shiftKey && key === 'o') return run(ref.current.openFolder)
-                if (!e.shiftKey && key === 'b') return run(() => layout.setSidebarOpen(!layout.sidebarOpen))
+                if (!e.shiftKey && key === 'b') return run(() => layout.setSidebarOpen(!sidebarVisible(layout)))
                 if (e.shiftKey && key === 'e') return run(() => layout.showSidePanel('files'))
                 if (e.shiftKey && key === 'f') return run(focusWorkspaceSearch)
                 if (e.shiftKey && key === 'h') return run(focusWorkspaceReplace)
@@ -52,8 +54,8 @@ export function useIdeShortcuts(enabled: boolean, actions: IdeActions) {
                 if (e.shiftKey && key === 'd') return run(() => layout.showSidePanel('debug'))
                 if (e.shiftKey && key === 'o') return run(() => layout.showSidePanel('outline'))
                 if (e.shiftKey && key === 'm') return run(openProblemsPanel)
-                if (e.shiftKey && key === 'a') return run(() => layout.setRightOpen(!layout.rightOpen))
-                if (key === '`' || e.code === 'Backquote') return run(() => layout.setBottomOpen(!layout.bottomOpen))
+                if (e.shiftKey && key === 'a') return run(() => layout.setRightOpen(!rightPanelVisible(layout)))
+                if (!e.shiftKey && (key === '`' || e.code === 'Backquote')) return run(() => layout.setBottomOpen(!layout.bottomOpen))
                 if (!e.shiftKey && (key === '\\' || e.code === 'Backslash')) {
                     if (layout.splitEditor || files.files.length > 0) {
                         return run(() => layout.setEditorPref({ splitEditor: !layout.splitEditor }))

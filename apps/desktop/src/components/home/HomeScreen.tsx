@@ -9,12 +9,12 @@ import { useWorkspaceFolderStore } from '../../stores/workspaceFolderStore'
 import { Button, SearchInput } from '../ui'
 import { WorkspaceList } from './WorkspaceList'
 import { MachineSummary } from './MachineSummary'
-import { QuickStart } from './QuickStart'
 import { NewWorkspaceDialog } from './NewWorkspaceDialog'
 import { CloneDialog } from './CloneDialog'
 import { isBrowserMode, openFolderAsWorkspace } from './workspaceActions'
 import '../../services/extensions/monacoThemeBridge'
 import './home.css'
+import { LOGO_URL } from '../shell/brand'
 
 export function HomeScreen() {
     const spaces = useAppStore(s => s.spaces)
@@ -35,15 +35,16 @@ export function HomeScreen() {
         <div className="home">
             <div className="home__inner">
                 <header className="home__header">
-                    <h1 className="home__title">{spaces.length === 0 ? 'Start your first workspace' : 'Workspaces'}</h1>
+                    <div className="home__brand"><img src={LOGO_URL} alt="" width={24} height={24} /> Kalynt</div>
+                    <h1 className="home__title">{spaces.length === 0 ? 'Open a project' : 'Workspaces'}</h1>
                     {spaces.length === 0 && (
                         <p className="home__lede">
-                            A local folder paired with AI conversations, tasks and peer-to-peer live collaboration.
+                            Work with your local files, connect a model when you need it, and invite a teammate from the workspace.
                         </p>
                     )}
                     <div className="home__actions">
-                        <Button variant="primary" icon={<Plus size={15} />} onClick={() => setDialog('new')}>New workspace</Button>
                         <Button
+                            variant={browserMode ? 'secondary' : 'primary'}
                             icon={<FolderOpen size={15} />}
                             disabled={browserMode}
                             title={browserMode ? 'Requires the desktop app' : undefined}
@@ -51,7 +52,10 @@ export function HomeScreen() {
                         >
                             Open folder
                         </Button>
+                        <Button icon={<LogIn size={15} />} onClick={() => openCollaboration('join')}>Join session</Button>
+                        <Button variant={browserMode ? 'primary' : 'ghost'} icon={<Plus size={15} />} onClick={() => setDialog('new')}>New workspace</Button>
                         <Button
+                            variant="ghost"
                             icon={<GitBranch size={15} />}
                             disabled={browserMode}
                             title={browserMode ? 'Requires the desktop app' : undefined}
@@ -59,7 +63,7 @@ export function HomeScreen() {
                         >
                             Clone repository
                         </Button>
-                        <Button icon={<LogIn size={15} />} onClick={() => openCollaboration('join')}>Join session</Button>
+
                     </div>
                     {browserMode && (
                         <p className="home__browser-note" role="status">
@@ -67,8 +71,6 @@ export function HomeScreen() {
                         </p>
                     )}
                 </header>
-
-                <QuickStart />
 
                 {spaces.length > 0 && (
                     <section className="home__section" aria-labelledby="home-recent">
@@ -84,12 +86,10 @@ export function HomeScreen() {
                     </section>
                 )}
 
-                <section className="home__section" aria-labelledby="home-machine">
-                    <div className="home__section-head">
-                        <h2 id="home-machine">On this machine</h2>
-                    </div>
+                <details className="home__machine">
+                    <summary>Models and runtimes on this machine</summary>
                     <MachineSummary />
-                </section>
+                </details>
             </div>
 
             <NewWorkspaceDialog open={dialog === 'new'} onClose={() => setDialog(null)} />

@@ -5,6 +5,7 @@
  * PATH for terminals and programs Kalynt starts; the system PATH and shell
  * profiles are never changed.
  */
+import crypto from 'crypto'
 import fs from 'fs'
 import path from 'path'
 
@@ -40,10 +41,16 @@ export function readManifest(): Record<string, ManagedRuntime> {
 }
 
 function writeManifest(next: Record<string, ManagedRuntime>): void {
-    const tmp = `${manifestPath()}.tmp`
-    fs.writeFileSync(tmp, JSON.stringify(next, null, 2))
-    fs.renameSync(tmp, manifestPath())
-    cache = next
+    fs.mkdirSync(runtimesDir, { recursive: true })
+    const tmp = path.join(runtimesDir, `runtimes.json.${crypto.randomUUID()}.tmp`)
+    try {
+        fs.writeFileSync(tmp, JSON.stringify(next, null, 2))
+        fs.renameSync(tmp, manifestPath())
+        cache = next
+    } catch (error) {
+        try { fs.unlinkSync(tmp) } catch { /* ignore */ }
+        throw error
+    }
 }
 
 export function recordRuntime(id: string, runtime: ManagedRuntime): void {

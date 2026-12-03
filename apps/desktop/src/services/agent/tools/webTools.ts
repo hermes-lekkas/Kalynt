@@ -18,10 +18,20 @@ const str = (v: unknown) => (typeof v === 'string' ? v : v === undefined || v ==
 export function isPrivateUrl(raw: unknown): boolean {
     try {
         const host = new URL(str(raw)).hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
-        if (host.includes(':')) return host === '::' || host === '::1' || /^(f[cd]|fe[89ab]|::ffff:)/.test(host)
+        if (host.includes(':')) {
+            return host === '::'
+                || host === '::1'
+                || /^(?:f[cd]|fe[89ab]|ff|::ffff:|0*:0*:0*:0*:0*:0*:|::[0-9a-f]|2002:|100::|64:ff9b:)/.test(host)
+        }
         return host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal') || host.endsWith('.lan')
-            || /^(0|10|127)\./.test(host) || /^192\.168\./.test(host) || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
-            || /^169\.254\./.test(host) || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host) || !host.includes('.')
+            || /^(0|10|127)\./.test(host)
+            || /^192\.168\./.test(host)
+            || /^192\.0\.0\./.test(host)
+            || /^198\.1[89]\./.test(host)
+            || /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+            || /^169\.254\./.test(host)
+            || /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)
+            || !host.includes('.')
     } catch {
         return false
     }

@@ -8,9 +8,17 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import treeKill from 'tree-kill'
-import { binaryManager } from '../../services/binary-manager'
 import { managedBinDirs, managedEnv, withManagedPath } from '../../services/runtimes/manifest'
+import { binaryManager } from '../../services/binary-manager'
 import { cmdCommandLine } from './cmd-escape'
+
+async function getBundledBinary(name: string): Promise<string | null> {
+    try {
+        return binaryManager?.getBinaryPath(name) ?? null
+    } catch {
+        return null
+    }
+}
 
 const isWindows = process.platform === 'win32'
 
@@ -93,14 +101,25 @@ const COMMON_UNIX_DIRS = () => {
 /** Resolves a tool from the bundled bin folder, the project's node_modules/.bin, PATH, then common install folders. */
 export async function findBinary(name: string, workspacePath?: string | null): Promise<string | null> {
     if (!/^[a-zA-Z0-9._+-]+$/.test(name)) return null
-    const bundled = binaryManager.getBinaryPath(name)
+    const bundled = await getBundledBinary(name)
     if (bundled) return bundled
 
     const key = `${name}:${workspacePath ?? ''}`
     if (cache.has(key)) return cache.get(key)!
 
     const remember = (value: string | null) => { cache.set(key, value); return value }
-    const executable = async (p: string) => fs.promises.access(p, fs.constants.X_OK).then(() => true, () => false)
+    const executable = async (p: string): Promise<boolean> => {
+        try {
+            const stat = await fs.promises.stat(p)
+            if (!stat.isFile()) return false
+            if (!isWindows) {
+                await fs.promises.access(p, fs.constants.X_OK)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
 
     if (workspacePath) {
         const local = path.join(workspacePath, 'node_modules', '.bin', name + (isWindows ? '.cmd' : ''))
@@ -205,9 +224,8 @@ export async function resolvePythonExecutable(
  */
 export function wrapWindowsCommand(command: string, args: string[]): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
     if (isWindows && /\.(cmd|bat)$/i.test(command)) {
-        const comspec = process.env.COMSPEC && /cmd(\.exe)?$/i.test(process.env.COMSPEC) ? process.env.COMSPEC : 'cmd.exe'
         const line = cmdCommandLine(path.normalize(command), args)
-        return { command: comspec, args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
+        return { command: 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
     }
     return { command, args }
 }

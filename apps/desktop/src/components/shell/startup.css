@@ -48,7 +48,7 @@
     position: absolute;
     inset: 0;
     width: 40%;
-    background: var(--brand-gradient);
+    background: var(--agent);
     animation: k-progress-slide 1.1s var(--ease) infinite;
 }
 

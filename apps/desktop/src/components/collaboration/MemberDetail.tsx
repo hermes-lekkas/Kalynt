@@ -37,6 +37,7 @@ export default function MemberDetail({
 }: MemberDetailProps) {
     const [banReason, setBanReason] = useState('')
     const canManage = canManageRole(currentUserRole, member.role) && !isCurrentUser
+    const assignableRoles = ROLES.filter(r => canManageRole(currentUserRole, r.id))
     const kickable = canKick(currentUserRole, member.role) && !isCurrentUser
     const bannable = canBan(currentUserRole, member.role) && !isCurrentUser
     const canLiftBan = (currentUserRole === 'owner' || currentUserRole === 'admin') && !isCurrentUser
@@ -110,7 +111,7 @@ export default function MemberDetail({
                                 ariaLabel="Role"
                                 value={member.role as Exclude<WorkspaceRole, 'owner'>}
                                 onChange={role => onRoleChange(role)}
-                                items={ROLES.map(r => ({ id: r.id, label: r.label }))}
+                                items={assignableRoles.map(r => ({ id: r.id, label: r.label }))}
                             />
                         ) : (
                             <p className="member-detail__note">{ROLES.find(r => r.id === member.role)?.text}. Only owners and admins can change roles.</p>

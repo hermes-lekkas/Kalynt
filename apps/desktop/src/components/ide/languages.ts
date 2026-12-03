@@ -12,7 +12,9 @@ const LANGUAGE_BY_EXTENSION: Record<string, string> = {
     rb: 'ruby', php: 'php', swift: 'swift', dart: 'dart', lua: 'lua', r: 'r', pl: 'perl',
     yaml: 'yaml', yml: 'yaml', toml: 'ini', ini: 'ini', xml: 'xml', svg: 'xml', sql: 'sql',
     sh: 'shell', bash: 'shell', zsh: 'shell', ps1: 'powershell', dockerfile: 'dockerfile',
-    graphql: 'graphql', gql: 'graphql', ex: 'elixir', exs: 'elixir', clj: 'clojure', jl: 'julia'
+    graphql: 'graphql', gql: 'graphql', ex: 'elixir', exs: 'elixir', clj: 'clojure', jl: 'julia',
+    zig: 'zig', nim: 'nim', hs: 'haskell', lhs: 'haskell', groovy: 'groovy', gradle: 'groovy',
+    ml: 'ocaml', mli: 'ocaml', erl: 'erlang', hrl: 'erlang', v: 'v'
 }
 
 const DISPLAY_NAME: Record<string, string> = {
@@ -21,7 +23,9 @@ const DISPLAY_NAME: Record<string, string> = {
     kotlin: 'Kotlin', scala: 'Scala', c: 'C', cpp: 'C++', csharp: 'C#', fsharp: 'F#', ruby: 'Ruby',
     php: 'PHP', swift: 'Swift', dart: 'Dart', lua: 'Lua', r: 'R', perl: 'Perl', yaml: 'YAML', ini: 'INI',
     xml: 'XML', sql: 'SQL', shell: 'Shell', powershell: 'PowerShell', dockerfile: 'Dockerfile',
-    graphql: 'GraphQL', elixir: 'Elixir', clojure: 'Clojure', julia: 'Julia', plaintext: 'Plain text'
+    graphql: 'GraphQL', elixir: 'Elixir', clojure: 'Clojure', julia: 'Julia',
+    zig: 'Zig', nim: 'Nim', haskell: 'Haskell', groovy: 'Groovy', ocaml: 'OCaml', erlang: 'Erlang', v: 'V',
+    plaintext: 'Plain text'
 }
 
 export const LANGUAGE_OPTIONS: ReadonlyArray<{ id: string; label: string }> = Object.entries(DISPLAY_NAME)
@@ -32,7 +36,8 @@ export const LANGUAGE_OPTIONS: ReadonlyArray<{ id: string; label: string }> = Ob
 export const RUNNABLE_LANGUAGES = new Set([
     'javascript', 'typescript', 'python', 'rust', 'go', 'java', 'csharp', 'fsharp', 'ruby', 'php',
     'c', 'cpp', 'kotlin', 'swift', 'scala', 'perl', 'lua', 'r', 'dart', 'clojure', 'elixir',
-    'julia', 'html', 'shell', 'powershell'
+    'julia', 'html', 'shell', 'powershell',
+    'zig', 'nim', 'haskell', 'groovy', 'ocaml', 'erlang', 'v'
 ])
 
 export function languageFromFileName(fileName: string): string {
@@ -65,17 +70,25 @@ export function dirName(path: string): string {
     return dir
 }
 
+/** Normalizes path separators to `/` and lowercases Windows drive letters (e.g. `C:` -> `c:`). */
+export function normalizePath(path: string): string {
+    const slashes = path.replace(/\\/g, '/')
+    return /^[A-Za-z]:/.test(slashes) ? `${slashes[0].toLowerCase()}${slashes.slice(1)}` : slashes
+}
+
 /** Path relative to the workspace root, using forward slashes. */
 export function relativePath(path: string, root: string | null): string {
     const normalized = path.replace(/\\/g, '/').replace(/\/+$/, '') || (path.startsWith('/') ? '/' : '')
     if (!root) return normalized
     const normalizedRoot = root.replace(/\\/g, '/').replace(/\/+$/, '') || (root.startsWith('/') ? '/' : '')
-    if (normalized === normalizedRoot) return ''
-    const prefix = normalizedRoot === '/' ? '/' : `${normalizedRoot}/`
-    return normalized.startsWith(prefix) ? normalized.slice(prefix.length) : normalized
+    const cmpPath = normalizePath(normalized)
+    const cmpRoot = normalizePath(normalizedRoot)
+    if (cmpPath === cmpRoot) return ''
+    const prefix = cmpRoot === '/' ? '/' : `${cmpRoot}/`
+    return cmpPath.startsWith(prefix) ? normalized.slice(prefix.length) : normalized
 }
 
 export function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
     if (!a || !b) return false
-    return a.replace(/\\/g, '/') === b.replace(/\\/g, '/')
+    return normalizePath(a) === normalizePath(b)
 }

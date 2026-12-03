@@ -3,6 +3,8 @@
  */
 // main-process/terminal.ts
 import * as pty from 'node-pty'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
 import { ShellIntegrationService, type CommandRecord, type ShellIntegrationData } from './shellIntegration'
@@ -19,6 +21,7 @@ export interface KalyntTerminal extends pty.IPty {
     shell: string
     cwd: string
     env: { [key: string]: string }
+    userEnv?: { [key: string]: string }
     status: 'running' | 'stopped' | 'error'
     lastExitCode?: number
     processType?: 'shell' | 'task' | 'debug'
@@ -27,6 +30,27 @@ export interface KalyntTerminal extends pty.IPty {
         taskId?: string
         debugSessionId?: string
         projectType?: string
+    }
+}
+
+let spawnHelperChecked = false
+function ensurePtySpawnHelperExecutable(): void {
+    if (spawnHelperChecked || process.platform === 'win32') return
+    spawnHelperChecked = true
+    try {
+        const pkgPath = require.resolve('node-pty/package.json')
+        const ptyRoot = path.dirname(pkgPath).replace(/app\.asar([/\\])/, 'app.asar.unpacked$1')
+        const candidates = [
+            path.join(ptyRoot, 'build', 'Release', 'spawn-helper'),
+            path.join(ptyRoot, 'prebuilds', `${process.platform}-${process.arch}`, 'spawn-helper')
+        ]
+        for (const helper of candidates) {
+            if (fs.existsSync(helper)) {
+                try { fs.chmodSync(helper, 0o755) } catch { /* ignore read-only locations */ }
+            }
+        }
+    } catch {
+        // Ignore if node-pty package path cannot be resolved in test mocks.
     }
 }
 
@@ -120,6 +144,7 @@ export class TerminalService extends EventEmitter {
 
             let ptyProcess: KalyntTerminal
             try {
+                ensurePtySpawnHelperExecutable()
                 ptyProcess = pty.spawn(shell, integrationSpawn.args, {
                     name: 'xterm-256color',
                     cols,
@@ -135,12 +160,15 @@ export class TerminalService extends EventEmitter {
                 throw spawnError
             }
 
-            // Enhance with metadata
+            const userEnv = options.env ? { ...options.env } : {}
+
+            // Enhance with metadata (store pre-integration env so forks never inherit temp ZDOTDIR)
             ptyProcess.id = options.id
             ptyProcess.title = options.title || `Terminal ${options.id}`
             ptyProcess.shell = shell
             ptyProcess.cwd = cwd
-            ptyProcess.env = integrationSpawn.env
+            ptyProcess.env = env
+            ptyProcess.userEnv = userEnv
             ptyProcess.status = 'running'
             ptyProcess.processType = options.processType || 'shell'
             ptyProcess.metadata = options.metadata || {}
@@ -150,12 +178,14 @@ export class TerminalService extends EventEmitter {
             this.terminalHistory.set(options.id, [])
 
             // Register/update session in sessionManager so saveTerminalState works
+            // Persist ONLY explicit user env overrides, never full host process.env.
             if (isValidSessionId(options.id)) {
                 if (this.sessionManager.getSession(options.id)) {
                     this.sessionManager.updateSession(options.id, {
                         title: ptyProcess.title,
                         shell,
                         cwd,
+                        env: userEnv,
                         cols,
                         rows,
                         status: 'running',
@@ -168,7 +198,7 @@ export class TerminalService extends EventEmitter {
                         title: ptyProcess.title,
                         shell,
                         cwd,
-                        env,
+                        env: userEnv,
                         cols,
                         rows,
                         processType: ptyProcess.processType,
@@ -416,7 +446,7 @@ export class TerminalService extends EventEmitter {
             id: newId,
             shell: source.shell,
             cwd: source.cwd,
-            env: source.env,
+            env: source.userEnv ? { ...source.userEnv } : undefined,
             title: `Fork of ${source.title}`,
             processType: source.processType,
             metadata: { ...source.metadata, forkedFrom: sourceId }
@@ -466,13 +496,14 @@ export class TerminalService extends EventEmitter {
             return { success: false, error: 'Terminal not found' }
         }
 
+        const safeUserEnv = terminal.userEnv ? { ...terminal.userEnv } : {}
         const state = {
             id: terminal.id,
             pid: terminal.pid,
             title: terminal.title,
             shell: terminal.shell,
             cwd: terminal.cwd,
-            env: terminal.env,
+            env: safeUserEnv,
             status: terminal.status,
             processType: terminal.processType,
             metadata: terminal.metadata,
@@ -487,7 +518,7 @@ export class TerminalService extends EventEmitter {
                     title: state.title,
                     shell: state.shell,
                     cwd: state.cwd,
-                    env: state.env,
+                    env: safeUserEnv,
                     processType: state.processType,
                     metadata: state.metadata
                 })
@@ -496,6 +527,7 @@ export class TerminalService extends EventEmitter {
                     title: state.title,
                     shell: state.shell,
                     cwd: state.cwd,
+                    env: safeUserEnv,
                     status: state.status === 'running' ? 'running' : 'stopped',
                     metadata: state.metadata
                 })

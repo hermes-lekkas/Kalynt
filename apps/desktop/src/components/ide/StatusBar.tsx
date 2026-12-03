@@ -1,7 +1,6 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-import { useEffect, useState } from 'react'
 import { AlertTriangle, ArrowDown, ArrowUp, GitBranch, Lock, Sparkles, Users, XCircle } from 'lucide-react'
 import { useEditorStatusStore, type LineEnding } from '../../stores/editorStatusStore'
 import { useDiagnosticsStore } from '../../stores/diagnosticsStore'
@@ -26,11 +25,6 @@ interface StatusBarProps {
     onGoToLine: () => void
     onChangeLanguage?: (language: string) => void
     onChangeEol?: (eol: LineEnding) => void
-}
-
-interface DiagnosticsSummary {
-    errors: number
-    warnings: number
 }
 
 const AGENT_TEXT = {
@@ -64,25 +58,10 @@ export function StatusBar({
     const openCollaboration = useUiStore(s => s.openCollaboration)
     const { peerCount, encrypted, synced, authInfo } = useYDoc(spaceId)
 
-    const [diagnostics, setDiagnostics] = useState<DiagnosticsSummary>(() => {
-        const { errors, warnings } = useDiagnosticsStore.getState().counts
-        return { errors, warnings }
-    })
+    const diagnostics = useDiagnosticsStore(s => s.counts)
     const indentMenu = useMenuAnchor()
     const eolMenu = useMenuAnchor()
     const langMenu = useMenuAnchor()
-
-    useEffect(() => {
-        const onSummary = (e: Event) => {
-            const detail = (e as CustomEvent<{ errors?: number; warnings?: number; errorCount?: number; warningCount?: number }>).detail
-            if (!detail) return
-            const errors = Math.max(0, Number(detail.errors ?? detail.errorCount ?? 0) || 0)
-            const warnings = Math.max(0, Number(detail.warnings ?? detail.warningCount ?? 0) || 0)
-            setDiagnostics({ errors, warnings })
-        }
-        window.addEventListener('kalynt-diagnostics-summary', onSummary)
-        return () => window.removeEventListener('kalynt-diagnostics-summary', onSummary)
-    }, [])
 
     const agentText = activity === 'idle' && !model ? 'No model connected' : AGENT_TEXT[activity]
 

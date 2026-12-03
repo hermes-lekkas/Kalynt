@@ -228,7 +228,7 @@ test('QA-12: examples/test-extension cold-start command discovery, execution, di
         format: 'cjs'
     })
 
-    // Load ExtensionHostManager with minimal Electron & extract-zip stubs
+    // Load ExtensionHostManager with minimal Electron stubs
     const { outputFiles } = await build({
         entryPoints: [fileURLToPath(new URL('./extensionHostManager.ts', import.meta.url))],
         bundle: true,
@@ -238,14 +238,10 @@ test('QA-12: examples/test-extension cold-start command discovery, execution, di
         plugins: [{
             name: 'mock-electron',
             setup(b) {
+                globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
-                b.onResolve({ filter: /^extract-zip$/ }, () => ({ path: 'extract-zip', namespace: 'mock' }))
                 b.onLoad({ filter: /^electron$/, namespace: 'mock' }, () => ({
-                    contents: `export const app = { getPath: () => ${JSON.stringify(root)} }; export const ipcMain = { handle: () => {} }; export const BrowserWindow = { getAllWindows: () => [] };`,
-                    loader: 'js'
-                }))
-                b.onLoad({ filter: /^extract-zip$/, namespace: 'mock' }, () => ({
-                    contents: 'export default async function extractZip() {}',
+                    contents: 'export const app = { getPath: () => globalThis.__KALYNT_TEST_ROOT }; export const ipcMain = { handle: () => {} }; export const BrowserWindow = { getAllWindows: () => [] };',
                     loader: 'js'
                 }))
             }

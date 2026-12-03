@@ -7,6 +7,12 @@ import { WorkspaceCategoryId } from '../types/workspaceCategories'
 import { logger } from '../utils/logger'
 import type { ProviderId } from '../types/aiProtocol'
 import { PROVIDER_IDS } from '../types/aiProviders'
+import { useMemberStore } from './memberStore'
+import {
+    ensureExtensionThemeWatchers,
+    restoreBuiltinTheme,
+    syncActiveExtensionTheme
+} from '../services/extensions/themeService'
 
 // Free beta configuration - no limits
 export const BETA_CONFIG = {
@@ -19,8 +25,8 @@ export const BETA_CONFIG = {
 // All models are available to all users in this open-source project
 export type TierType = 'starter' | 'pro' | 'enterprise' | 'beta'
 
-export type ThemePreference = 'light' | 'dark' | 'system'
-export type ResolvedTheme = 'light' | 'dark'
+export type ResolvedTheme = 'light' | 'dark' | 'black' | 'amoled'
+export type ThemePreference = ResolvedTheme | 'system'
 
 export interface ExtensionThemeSelection {
     id: string
@@ -30,8 +36,7 @@ export interface ExtensionThemeSelection {
 }
 
 export function resolveTheme(theme: ThemePreference): ResolvedTheme {
-    if (theme === 'light') return 'light'
-    if (theme === 'dark') return 'dark'
+    if (theme === 'light' || theme === 'dark' || theme === 'black' || theme === 'amoled') return theme
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
         return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     }
@@ -107,7 +112,7 @@ export const useAppStore = create<AppState>()(
     persist(
         (set, get) => ({
             isInitialized: false,
-            version: '2.1.0',
+            version: '2.2.0',
             spaces: [],
             currentSpace: null,
             apiKeys: {},
@@ -120,8 +125,8 @@ export const useAppStore = create<AppState>()(
             startupStatus: 'Starting Kalynt',
             showSettings: false,
             settingsTab: null,
-            theme: 'dark',
-            resolvedTheme: 'dark',
+            theme: 'system',
+            resolvedTheme: resolveTheme('system'),
             extensionTheme: null,
 
             setStartupStatus: (status) => set({ startupStatus: status }),
@@ -130,18 +135,18 @@ export const useAppStore = create<AppState>()(
             setTheme: (theme) => {
                 const resolved = resolveTheme(theme)
                 set({ theme, resolvedTheme: resolved, extensionTheme: null })
-                void import('../services/extensions/themeService').then(({ restoreBuiltinTheme }) => restoreBuiltinTheme(resolved)).catch(() => undefined)
+                try { restoreBuiltinTheme(resolved) } catch { /* ignore */ }
             },
             setResolvedTheme: (resolvedTheme) => set({ resolvedTheme }),
             setExtensionTheme: (extensionTheme) => {
                 if (!extensionTheme) {
                     const resolved = resolveTheme(get().theme)
                     set({ extensionTheme: null, resolvedTheme: resolved })
-                    void import('../services/extensions/themeService').then(({ restoreBuiltinTheme }) => restoreBuiltinTheme(resolved)).catch(() => undefined)
+                    try { restoreBuiltinTheme(resolved) } catch { /* ignore */ }
                     return
                 }
                 const base: ResolvedTheme = extensionTheme.uiTheme === 'vs' || extensionTheme.uiTheme === 'hc-light' ? 'light' : 'dark'
-                set({ extensionTheme, theme: base, resolvedTheme: base })
+                set({ extensionTheme, resolvedTheme: base })
             },
 
             reorderSpaces: (fromIndex, toIndex) => {
@@ -181,12 +186,13 @@ export const useAppStore = create<AppState>()(
                     await get().loadAPIKeys()
 
                     // Initialize extension IPC listeners (show-message, contributions) & restore any active extension theme
-                    void import('../services/extensions/themeService')
-                        .then(({ ensureExtensionThemeWatchers, syncActiveExtensionTheme }) => {
-                            ensureExtensionThemeWatchers()
-                            return syncActiveExtensionTheme()
-                        })
-                        .catch(error => logger.general.warn('Failed to synchronize extension theme', error))
+                    try {
+                        ensureExtensionThemeWatchers()
+                        void Promise.resolve(syncActiveExtensionTheme())
+                            .catch(error => logger.general.warn('Failed to synchronize extension theme', error))
+                    } catch (error) {
+                        logger.general.warn('Failed to synchronize extension theme', error)
+                    }
                 }
 
                 set({ isInitialized: true, startupStatus: 'Ready' })
@@ -266,9 +272,7 @@ export const useAppStore = create<AppState>()(
 
             setUserName: (name) => {
                 set({ userName: name })
-                import('../stores/memberStore').then(({ useMemberStore }) => {
-                    useMemberStore.getState().setDisplayName(name)
-                })
+                useMemberStore.getState().setDisplayName(name)
             },
 
             // Provider access check - always returns true in beta
@@ -297,10 +301,13 @@ export const useAppStore = create<AppState>()(
                     if (error) {
                         logger.general.error('AppStore hydration error', error)
                     } else if (state) {
-                        state.resolvedTheme = resolveTheme(state.theme ?? 'dark')
+                        state.resolvedTheme = state.extensionTheme
+                            ? (state.extensionTheme.uiTheme === 'vs' || state.extensionTheme.uiTheme === 'hc-light' ? 'light' : 'dark')
+                            : resolveTheme(state.theme ?? 'system')
                         if (state.userName && state.userName !== 'Local User') {
-                            import('../stores/memberStore').then(({ useMemberStore }) => {
-                                useMemberStore.getState().setDisplayName(state.userName)
+                            const savedName = state.userName
+                            queueMicrotask(() => {
+                                useMemberStore.getState().setDisplayName(savedName)
                             })
                         }
                     }

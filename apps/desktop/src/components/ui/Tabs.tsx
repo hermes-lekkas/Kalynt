@@ -34,6 +34,7 @@ export function Tabs<T extends string>({
     // Roving focus with arrow keys, as the WAI-ARIA tabs pattern describes.
     const onKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
         const enabled = items.filter(i => !i.disabled)
+        if (enabled.length === 0) return
         const index = enabled.findIndex(i => i.id === value)
         let next = -1
         if (e.key === 'ArrowRight') next = (index + 1) % enabled.length

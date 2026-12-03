@@ -44,9 +44,11 @@ function VirtualListInner<T>(
         }
     }), [rowHeight])
 
-    const total = items.length * rowHeight
-    const start = Math.max(0, Math.floor(scrollTop / rowHeight) - overscan)
-    const end = Math.min(items.length, Math.ceil((scrollTop + height) / rowHeight) + overscan)
+    const safeRowHeight = Math.max(1, rowHeight)
+    const total = items.length * safeRowHeight
+    const effectiveScrollTop = Math.min(scrollTop, Math.max(0, total - height))
+    const start = Math.max(0, Math.floor(effectiveScrollTop / safeRowHeight) - overscan)
+    const end = Math.min(items.length, Math.ceil((effectiveScrollTop + height) / safeRowHeight) + overscan)
 
     return (
         <div

@@ -30,9 +30,14 @@ PATTERNS=(
     'ghu_[a-zA-Z0-9]{36}'
     'ghs_[a-zA-Z0-9]{36}'
     'ghr_[a-zA-Z0-9]{36}'
+    'github_pat_[a-zA-Z0-9_]{20,}'
 
     # Slack
     'xox[baprs]-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*'
+
+    # AI / Cloud provider keys
+    'sk-(ant|proj)-[a-zA-Z0-9_-]{20,}'
+    'AIza[0-9A-Za-z_-]{35}'
 
     # Generic high-entropy strings (potential secrets)
     'sk-[a-zA-Z0-9]{20,}'
@@ -40,16 +45,9 @@ PATTERNS=(
     'sk_test_[a-zA-Z0-9]{20,}'
 )
 
-# Files to check (staged files only)
-STAGED_FILES=$(git diff --cached --name-only --diff-filter=ACM)
-
-if [ -z "$STAGED_FILES" ]; then
-    exit 0
-fi
-
 FOUND_SECRETS=0
 
-while IFS= read -r file; do
+while IFS= read -r -d '' file; do
     [ -z "$file" ] && continue
 
     # Skip binary files and certain allowed files
@@ -57,8 +55,8 @@ while IFS= read -r file; do
         continue
     fi
 
-    # Skip test fixtures that might contain example keys
-    if [[ "$file" =~ (test|spec|fixture|example|sample) ]]; then
+    # Skip test/fixture path segments (not arbitrary substrings like "latest")
+    if [[ "$file" =~ (^|/)(tests?|specs?|fixtures?|examples?|samples?)(/|$) ]] || [[ "$file" =~ \.(test|spec)\.[a-zA-Z0-9]+$ ]]; then
         continue
     fi
 
@@ -80,7 +78,7 @@ while IFS= read -r file; do
             FOUND_SECRETS=$((FOUND_SECRETS + 1))
         fi
     done
-done <<< "$STAGED_FILES"
+done < <(git -c core.quotepath=false diff --cached --name-only -z --diff-filter=ACM)
 
 if [ $FOUND_SECRETS -gt 0 ]; then
     echo ""

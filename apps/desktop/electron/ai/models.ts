@@ -53,7 +53,7 @@ export async function fetchModelIds(provider: ProviderId, apiKey: string, baseUr
             const ids: string[] = []
             let pageToken = ''
             for (let page = 0; page < 5; page++) {
-                const data = await getJson(`${baseUrl}/models?pageSize=200${pageToken ? `&pageToken=${pageToken}` : ''}`, { 'x-goog-api-key': apiKey })
+                const data = await getJson(`${baseUrl}/models?pageSize=200${pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : ''}`, { 'x-goog-api-key': apiKey })
                 if (!data || typeof data !== 'object' || (data.models !== undefined && !Array.isArray(data.models))) {
                     throw new ProviderError('The provider did not return a valid Gemini model list.')
                 }

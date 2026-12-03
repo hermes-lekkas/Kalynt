@@ -132,7 +132,7 @@
 }
 
 .chat-msg--agent.is-streaming {
-    border-left-color: var(--violet);
+    border-left-color: var(--agent);
 }
 
 .chat-msg__meta {

@@ -72,6 +72,7 @@ export const SearchInput = forwardRef<HTMLInputElement, SearchInputProps>(functi
             type="search"
             icon={<Search size={14} />}
             value={value}
+            data-escape-handles={value ? 'clear' : undefined}
             onChange={e => onChange(e.target.value)}
             onKeyDown={e => {
                 if (e.key === 'Escape' && value) {

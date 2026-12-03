@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import {
     Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, ChevronRight, CloudDownload,
     CloudUpload, FileText, GitBranch, Minus, MoreHorizontal, Plus, RefreshCw,
@@ -62,6 +62,15 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
     const [expandedCommit, setExpandedCommit] = useState<string | null>(null)
     const [commitFilesMap, setCommitFilesMap] = useState<Record<string, { loading: boolean; files?: CommitFile[]; error?: string }>>({})
     const moreMenu = useMenuAnchor()
+
+    useEffect(() => {
+        setMessage('')
+        setAmend(false)
+        setDiff(null)
+        setCommitDiffTarget(null)
+        setExpandedCommit(null)
+        setCommitFilesMap({})
+    }, [folder])
 
     const toggleCommit = useCallback(async (commit: GitCommit) => {
         if (expandedCommit === commit.hash) {
@@ -144,6 +153,7 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
         void git.stash(stashMsg.trim() || undefined)
     }
 
+    const fileBaseDir = git.repoRoot || folder
     const row = (change: GitChange) => (
         <li key={`${change.staged}-${change.path}`} className="git-row">
             <button type="button" className="git-row__main" onClick={() => setDiff(change)} title={`${KIND_LABEL[change.kind]}: ${change.path}`}>
@@ -152,11 +162,11 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
             </button>
             <span className="git-row__actions">
                 {change.kind !== 'deleted' && (
-                    <IconButton size="sm" label="Open file" icon={<FileText size={13} />} onClick={() => onOpenFile(`${folder}/${change.path}`)} />
+                    <IconButton size="sm" label="Open file" icon={<FileText size={13} />} onClick={() => onOpenFile(`${fileBaseDir}/${change.path}`)} />
                 )}
                 {canEdit && (
                     change.staged ? (
-                        <IconButton size="sm" label="Unstage" icon={<Minus size={14} />} onClick={() => git.unstage([change.path])} />
+                        <IconButton size="sm" label="Unstage" icon={<Minus size={14} />} disabled={!!git.busy} onClick={() => git.unstage([change.path])} />
                     ) : (
                         <>
                             {change.kind === 'untracked' ? (
@@ -165,6 +175,7 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
                                     tone="danger"
                                     label="Delete untracked file"
                                     icon={<Trash2 size={13} />}
+                                    disabled={!!git.busy}
                                     onClick={() => git.discard([change.path], { untracked: true, dirtyPaths })}
                                 />
                             ) : (
@@ -173,10 +184,11 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
                                     tone="danger"
                                     label="Discard changes"
                                     icon={<RotateCcw size={13} />}
+                                    disabled={!!git.busy}
                                     onClick={() => git.discard([change.path], { dirtyPaths })}
                                 />
                             )}
-                            <IconButton size="sm" label="Stage" icon={<Plus size={14} />} onClick={() => git.stage([change.path])} />
+                            <IconButton size="sm" label="Stage" icon={<Plus size={14} />} disabled={!!git.busy} onClick={() => git.stage([change.path])} />
                         </>
                     )
                 )}
@@ -278,6 +290,28 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
                 ) : null}
             </div>
 
+            {git.isParentRepo && git.repoRoot && (
+                <div
+                    className="git-panel__repo-root"
+                    role="note"
+                    title={`Git repository root: ${git.repoRoot}`}
+                    style={{
+                        padding: '4px 10px',
+                        fontSize: '11px',
+                        color: 'var(--text-muted)',
+                        borderBottom: '1px solid var(--line)',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px'
+                    }}
+                >
+                    <GitBranch size={11} aria-hidden />
+                    <span className="truncate">
+                        Parent repo: <span className="mono">{baseName(git.repoRoot)}</span>
+                    </span>
+                </div>
+            )}
+
             {git.error && (
                 <div className="git-panel__error" role="alert">
                     <p className="selectable">{git.error}</p>
@@ -367,7 +401,7 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
                                         <span>Staged</span>
                                         <span className="git-group__count">{staged.length}</span>
                                         {canEdit && (
-                                            <IconButton size="sm" label="Unstage all" icon={<Minus size={14} />} onClick={() => git.unstage(staged.map(c => c.path))} />
+                                            <IconButton size="sm" label="Unstage all" icon={<Minus size={14} />} disabled={!!git.busy} onClick={() => git.unstage(staged.map(c => c.path))} />
                                         )}
                                     </header>
                                     <ul className="git-group__list">{staged.map(row)}</ul>
@@ -379,7 +413,7 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
                                         <span>Changes</span>
                                         <span className="git-group__count">{unstaged.length}</span>
                                         {canEdit && (
-                                            <IconButton size="sm" label="Stage all" icon={<Plus size={14} />} onClick={() => git.stage(unstaged.map(c => c.path))} />
+                                            <IconButton size="sm" label="Stage all" icon={<Plus size={14} />} disabled={!!git.busy} onClick={() => git.stage(unstaged.map(c => c.path))} />
                                         )}
                                     </header>
                                     <ul className="git-group__list">{unstaged.map(row)}</ul>
@@ -458,16 +492,16 @@ export function GitPanel({ folder, git, onOpenFile, canEdit: canEditProp, dirtyP
                 <DiffDialog
                     change={diff}
                     git={git}
-                    folder={folder}
+                    folder={fileBaseDir}
                     canEdit={canEdit}
                     onClose={() => setDiff(null)}
-                    onOpen={() => { onOpenFile(`${folder}/${diff.path}`); setDiff(null) }}
+                    onOpen={() => { onOpenFile(`${fileBaseDir}/${diff.path}`); setDiff(null) }}
                 />
             )}
             {commitDiffTarget && (
                 <DiffDialog
                     commitDiff={commitDiffTarget}
-                    folder={folder}
+                    folder={fileBaseDir}
                     canEdit={canEdit}
                     onClose={() => setCommitDiffTarget(null)}
                 />

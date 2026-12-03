@@ -3,13 +3,10 @@
  * Terminal palettes matched to the editor themes.
  */
 import type { ITheme } from '@xterm/xterm'
+import type { ResolvedTheme } from '../../../stores/appStore'
+import { appearance } from '../../../styles/appearance'
 
-export const TERMINAL_DARK: ITheme = {
-    background: '#15141a',
-    foreground: '#e4e2eb',
-    cursor: '#a48dff',
-    cursorAccent: '#15141a',
-    selectionBackground: 'rgba(139, 108, 255, 0.35)',
+const ANSI_DARK: ITheme = {
     black: '#2b2a33',
     red: '#f0616d',
     green: '#4cc38a',
@@ -28,12 +25,7 @@ export const TERMINAL_DARK: ITheme = {
     brightWhite: '#f6f5fa'
 }
 
-export const TERMINAL_LIGHT: ITheme = {
-    background: '#ffffff',
-    foreground: '#1c1b23',
-    cursor: '#5b3dd9',
-    cursorAccent: '#ffffff',
-    selectionBackground: 'rgba(106, 75, 232, 0.22)',
+const ANSI_LIGHT: ITheme = {
     black: '#1c1b23',
     red: '#c9303e',
     green: '#1f8f5c',
@@ -50,6 +42,18 @@ export const TERMINAL_LIGHT: ITheme = {
     brightMagenta: '#7a5cf0',
     brightCyan: '#1597a6',
     brightWhite: '#4a4759'
+}
+
+export function terminalPalette(theme: ResolvedTheme): ITheme {
+    const palette = appearance[theme]
+    return {
+        ...(theme === 'light' ? ANSI_LIGHT : ANSI_DARK),
+        background: palette.canvas,
+        foreground: palette.text,
+        cursor: palette.focus,
+        cursorAccent: palette.canvas,
+        selectionBackground: palette.selection
+    }
 }
 
 export const TERMINAL_FONT = "'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace"

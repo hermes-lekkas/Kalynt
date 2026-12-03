@@ -31,6 +31,18 @@ export const agentApi = {
         loadSession: (id: string) => ipcRenderer.invoke('agent:session-load', id),
         saveSession: (session: unknown) => ipcRenderer.invoke('agent:session-save', session),
         flushSession: (session: unknown) => ipcRenderer.sendSync('agent:session-flush', session),
-        deleteSession: (id: string) => ipcRenderer.invoke('agent:session-delete', id)
+        deleteSession: (id: string) => ipcRenderer.invoke('agent:session-delete', id),
+        runDiagnosticsCheck: (options: { kind: 'python' | 'node' | 'tsc' | 'cargo' | 'go' | 'rustc'; file?: string; cwd?: string }) =>
+            ipcRenderer.invoke('agent:diagnostics-check', options)
+    },
+    mcp: {
+        listServers: () => ipcRenderer.invoke('mcp:list-servers'),
+        refresh: () => ipcRenderer.invoke('mcp:refresh'),
+        listTools: () => ipcRenderer.invoke('mcp:list-tools'),
+        callTool: (options: { serverId: string; toolName: string; arguments: Record<string, unknown> }) =>
+            ipcRenderer.invoke('mcp:call-tool', options),
+        toggleServer: (serverId: string, enabled: boolean) =>
+            ipcRenderer.invoke('mcp:toggle-server', { serverId, enabled }),
+        onStatusChange: (callback: (servers: unknown[]) => void) => subscribe('mcp:status-changed', callback)
     }
 }

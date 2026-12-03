@@ -6,12 +6,12 @@
 import * as fs from 'fs'
 import * as os from 'os'
 import * as path from 'path'
-import { spawn, execFile } from 'child_process'
+import { spawn } from 'child_process'
 import type { DebugConfiguration } from '../../../src/types/debug'
 import { binaryManager } from '../../services/binary-manager'
 import { getRuntimesDir } from '../../services/runtimes/manifest'
 import { validatePath } from '../../utils/pathValidator'
-import { findBinary, resolvePythonExecutable, safeEnv } from '../code-exec/binaries'
+import { findBinary, resolvePythonExecutable, safeEnv, wrapWindowsCommand } from '../code-exec/binaries'
 import { DapConnection, connectWithRetry, freePort } from './transport'
 
 export const JS_DEBUG_DAP_RELEASE_VERSION = 'v1.140.1'
@@ -58,26 +58,73 @@ function findInExtensions(prefix: string, rest: string[]): string | null {
     }
 }
 
+const MAX_EARLY_OUTPUT = 16 * 1024
+
 const run = (file: string, args: string[]) => new Promise<{ ok: boolean; out: string }>(resolve => {
-    execFile(file, args, { timeout: 8000 }, (err, stdout, stderr) => resolve({ ok: !err, out: `${stdout}${stderr}` }))
+    const wrapped = wrapWindowsCommand(file, args)
+    let out = ''
+    let settled = false
+    const finish = (ok: boolean) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve({ ok, out })
+    }
+    let child: ReturnType<typeof spawn>
+    try {
+        child = spawn(wrapped.command, wrapped.args, {
+            shell: false,
+            windowsHide: true,
+            windowsVerbatimArguments: wrapped.windowsVerbatimArguments,
+            stdio: ['ignore', 'pipe', 'pipe']
+        })
+    } catch {
+        resolve({ ok: false, out: '' })
+        return
+    }
+    const append = (d: Buffer) => {
+        if (out.length < MAX_EARLY_OUTPUT) {
+            out += d.toString().slice(0, MAX_EARLY_OUTPUT - out.length)
+        }
+    }
+    child.stdout?.on('data', append)
+    child.stderr?.on('data', append)
+    const timer = setTimeout(() => {
+        try { child.kill() } catch { /* ignore */ }
+        finish(false)
+    }, 8000)
+    child.on('error', () => finish(false))
+    child.on('close', code => finish(code === 0))
 })
 
 async function socketAdapter(command: string, args: string[], port: number, cwd: string, env: NodeJS.ProcessEnv): Promise<DapConnection> {
     const proc = spawn(command, args, { cwd, env, windowsHide: true })
     let early = ''
     let spawnError: Error | null = null
-    proc.on('error', err => { spawnError = err })
-    proc.stderr?.on('data', d => { early += d.toString() })
-    proc.stdout?.on('data', d => {
-        if (early.length < 2048) early += d.toString()
-    })
-    const socket = await connectWithRetry(port, 16, 400, () => proc.exitCode === null && !spawnError).catch(err => {
+    const appendEarly = (d: Buffer) => {
+        if (early.length < MAX_EARLY_OUTPUT) {
+            early += d.toString().slice(0, MAX_EARLY_OUTPUT - early.length)
+        }
+    }
+    const onEarlyError = (err: Error) => { spawnError = err }
+    proc.on('error', onEarlyError)
+    proc.stderr?.on('data', appendEarly)
+    proc.stdout?.on('data', appendEarly)
+    let socket: Awaited<ReturnType<typeof connectWithRetry>>
+    try {
+        socket = await connectWithRetry(port, 16, 400, () => proc.exitCode === null && !spawnError)
+    } catch (err) {
         try { proc.kill() } catch { /* already gone */ }
-        const message = spawnError
-            ? `Failed to start debug adapter '${path.basename(command)}': ${spawnError.message}`
-            : `${err.message}${early.trim() ? `\n${early.trim()}` : ''}`
+        const caughtSpawnError = spawnError as Error | null
+        const message = caughtSpawnError
+            ? `Failed to start debug adapter '${path.basename(command)}': ${caughtSpawnError.message}`
+            : `${(err as Error).message}${early.trim() ? `\n${early.trim()}` : ''}`
         throw new Error(message)
-    })
+    } finally {
+        proc.off('error', onEarlyError)
+        proc.stderr?.off('data', appendEarly)
+        proc.stdout?.off('data', appendEarly)
+    }
     const conn = new DapConnection()
     conn.serverHost = '127.0.0.1'
     conn.serverPort = port

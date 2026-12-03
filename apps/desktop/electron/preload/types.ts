@@ -203,8 +203,16 @@ export interface WindowControlsAPI {
     onMaximizedChange: (callback: (maximized: boolean) => void) => () => void
 }
 
+export interface SafeStorageBackendStatus {
+    available: boolean
+    backend: string
+    isBasicText: boolean
+    secure: boolean
+}
+
 export interface SafeStorageAPI {
     isAvailable: () => Promise<boolean>
+    getBackendStatus: () => Promise<SafeStorageBackendStatus>
     set: (options: { key: string; value: string }) => Promise<{ success: boolean; encrypted?: boolean; error?: string }>
     get: (key: string) => Promise<{ success: boolean; value?: string | null; encrypted?: boolean; hasKey?: boolean; error?: string }>
     hasKey: (key: string) => Promise<{ success: boolean; hasKey: boolean; error?: string }>

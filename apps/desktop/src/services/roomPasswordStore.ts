@@ -61,19 +61,27 @@ export function migrateLegacyRoomPasswords(): Promise<void> {
         if (!hasLocalStorage()) return
         const keys = Object.keys(localStorage).filter(k => k.startsWith(SETTINGS_PREFIX))
         for (const key of keys) {
-            const spaceId = key.slice(SETTINGS_PREFIX.length)
-            const { encryptionEnabled, roomPassword } = readSettings(spaceId)
-            if (roomPassword === undefined) continue
+            const rawSpaceId = key.slice(SETTINGS_PREFIX.length)
+            const normalizedSpaceId = normalizeId(rawSpaceId)
+            if (!normalizedSpaceId) continue
+            const { encryptionEnabled, roomPassword } = readSettings(rawSpaceId)
+            if (roomPassword === undefined && rawSpaceId === normalizedSpaceId) continue
             if (typeof roomPassword === 'string' && roomPassword) {
                 try {
-                    const r: SecureResult | undefined = await secure()?.set({ key: secretKey(spaceId), value: roomPassword })
+                    const r: SecureResult | undefined = await secure()?.set({
+                        key: secretKey(normalizedSpaceId),
+                        value: roomPassword
+                    })
                     if (!r?.success) throw new Error(r?.error || 'secure storage unavailable')
                 } catch (error) {
-                    console.warn(`[RoomPassword] Couldn't move the password for ${spaceId} to secure storage:`, error)
+                    console.warn(`[RoomPassword] Couldn't move the password for ${normalizedSpaceId} to secure storage:`, error)
                     continue
                 }
             }
-            writeFlag(spaceId, !!encryptionEnabled)
+            writeFlag(normalizedSpaceId, !!encryptionEnabled)
+            if (rawSpaceId !== normalizedSpaceId) {
+                localStorage.removeItem(settingsKey(rawSpaceId))
+            }
         }
     })().catch(error => console.error('[RoomPassword] Migration failed:', error))
     return migration

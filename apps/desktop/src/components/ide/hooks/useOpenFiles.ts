@@ -12,14 +12,14 @@ import { useLayoutStore } from '../../../stores/layoutStore'
 import { useNotificationStore } from '../../../stores/notificationStore'
 import { useWorkspaceFolderStore } from '../../../stores/workspaceFolderStore'
 import { chooseAction } from '../../ui'
-import { baseName, languageFromFileName, samePath } from '../languages'
+import { baseName, languageFromFileName, normalizePath, samePath } from '../languages'
 import { isCancellationError } from '../editor/monacoReliability'
 import { useFolderChanges } from './folderWatcher'
 import { captureEditorState, readEditorState, flushEditorStates, onRecoveryError } from '../../../services/editorRecovery'
 
 export interface RevealRequest {
     path: string
-    line: number
+    line?: number
     column?: number
     /** Changes on every request so the same line can be revealed twice. */
     nonce: number
@@ -47,6 +47,7 @@ interface SaveOptions {
 
 const MAX_CLOSED_STACK = 25
 const AUTO_SAVE_DELAY_MS = 1000
+const UNLINK_RECHECK_DELAY_MS = 150
 const EXTRA_LIB_FILE_RE = /\.(?:d\.ts|tsx?|jsx?|mts|cts|mjs|cjs)$/i
 
 const api = () => window.electronAPI
@@ -55,7 +56,13 @@ const editorText = (text: string) => text.replace(/^\uFEFF/, '')
 function syncWorkspaceExtraLib(filePath: string, content: string) {
     if (!EXTRA_LIB_FILE_RE.test(filePath)) return
     void import('../editor/monacoSetup')
-        .then(m => m.updateWorkspaceExtraLib(filePath, content))
+        .then(m => m.updateWorkspaceExtraLib?.(filePath, content))
+        .catch(() => undefined)
+}
+
+function disposeWorkspaceExtraLib(filePath: string) {
+    void import('../editor/monacoSetup')
+        .then(m => m.removeWorkspaceExtraLib?.(filePath))
         .catch(() => undefined)
 }
 
@@ -95,8 +102,10 @@ export function useOpenFiles({
     const generation = useRef(0)
     const scope = useRef({ spaceId, folder })
     const ready = useRef(false)
+    const discardConfirmedRef = useRef(false)
     const saveQueues = useRef(new Map<string, Promise<boolean>>())
     const autoSaveTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
+    const pendingUnlinkTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
     const closedStackRef = useRef<string[]>([])
     const mruRef = useRef<string[]>([])
     const mruSessionRef = useRef<{ order: string[]; index: number } | null>(null)
@@ -124,6 +133,8 @@ export function useOpenFiles({
     const clearAllAutoSaveTimers = useCallback(() => {
         autoSaveTimers.current.forEach(timer => clearTimeout(timer))
         autoSaveTimers.current.clear()
+        pendingUnlinkTimers.current.forEach(timer => clearTimeout(timer))
+        pendingUnlinkTimers.current.clear()
     }, [])
 
     // Async saves/opens and multiple closes in one tick must see the latest
@@ -167,11 +178,14 @@ export function useOpenFiles({
         const openedIn = generation.current
         const target = validate(path, opts?.silentMissing)
         if (!target) return null
-        if (line) setReveal({ path: target, line, column, nonce: Date.now() })
+
 
         const existing = filesRef.current.find(f => samePath(f.path, target))
         if (existing) {
-            if (!opts?.preserveActive || !activeRef.current) setActivePath(existing.path)
+            if (!opts?.preserveActive || !activeRef.current) {
+                setActivePath(existing.path)
+                if (!opts?.silentMissing) setReveal({ path: existing.path, line, column, nonce: Date.now() })
+            }
             return existing.path
         }
 
@@ -193,7 +207,10 @@ export function useOpenFiles({
         setFiles(prev => prev.some(f => samePath(f.path, target))
             ? prev
             : [...prev, { path: target, name, content: editorText(result.content ?? ''), diskContent: result.content ?? '', language: languageFromFileName(name), isDirty: false }])
-        if (!opts?.preserveActive || !activeRef.current) setActivePath(target)
+        if (!opts?.preserveActive || !activeRef.current) {
+            setActivePath(target)
+            if (!opts?.silentMissing) setReveal({ path: target, line, column, nonce: Date.now() })
+        }
         return target
     }, [validate, onRevealDirectory, addNotification, setFiles, setActivePath])
 
@@ -305,9 +322,11 @@ export function useOpenFiles({
                 }
             }
             if (savedIn !== generation.current) return false
-            file = filesRef.current.find(f => f.path === target)
-            if (!file) return false
         }
+
+        // Always re-read the latest buffer content right before writing (edits may arrive during fileExists/prompts/formatting).
+        file = filesRef.current.find(f => f.path === target)
+        if (!file) return false
 
         return writeFile(file)
     }, [validate, writeFile, forceClose, clearAutoSaveTimer, addNotification])
@@ -315,7 +334,21 @@ export function useOpenFiles({
     const saveFileRef = useRef(saveFile)
     saveFileRef.current = saveFile
 
+    const scheduleAutoSave = useCallback((path: string) => {
+        clearAutoSaveTimer(path)
+        const scheduledIn = generation.current
+        autoSaveTimers.current.set(path, setTimeout(() => {
+            autoSaveTimers.current.delete(path)
+            if (scheduledIn !== generation.current || autoSaveRef.current !== 'afterDelay' || !canEditRef.current) return
+            const latest = filesRef.current.find(f => f.path === path)
+            if (latest && latest.isDirty && latest.diskContent !== undefined) {
+                void saveFileRef.current(path, { skipFormat: true, skipDeletedPrompt: true })
+            }
+        }, AUTO_SAVE_DELAY_MS))
+    }, [clearAutoSaveTimer])
+
     const updateContent = useCallback((path: string, content: string) => {
+        discardConfirmedRef.current = false
         let becameDirty = false
         setFiles(prev => prev.map(f => {
             if (f.path !== path || f.content === content) return f
@@ -324,18 +357,9 @@ export function useOpenFiles({
             return { ...f, content, isDirty }
         }))
         if (becameDirty && autoSaveRef.current === 'afterDelay' && canEditRef.current) {
-            clearAutoSaveTimer(path)
-            const scheduledIn = generation.current
-            autoSaveTimers.current.set(path, setTimeout(() => {
-                autoSaveTimers.current.delete(path)
-                if (scheduledIn !== generation.current || autoSaveRef.current !== 'afterDelay' || !canEditRef.current) return
-                const latest = filesRef.current.find(f => f.path === path)
-                if (latest && latest.isDirty && latest.diskContent !== undefined) {
-                    void saveFileRef.current(path, { skipFormat: true, skipDeletedPrompt: true })
-                }
-            }, AUTO_SAVE_DELAY_MS))
+            scheduleAutoSave(path)
         }
-    }, [setFiles, clearAutoSaveTimer])
+    }, [setFiles, scheduleAutoSave])
 
     const saveAll = useCallback(async () => {
         const savedIn = generation.current
@@ -375,11 +399,11 @@ export function useOpenFiles({
         forceClose(path)
     }, [saveFile, forceClose])
 
-    /** Prompts once for any dirty files in `candidates`. Returns true if caller may proceed. */
-    const promptAndSaveDirty = useCallback(async (candidates: OpenFile[]): Promise<boolean> => {
+    /** Prompts once for any dirty files in `candidates`. Returns the user's decision. */
+    const promptDirtyDecision = useCallback(async (candidates: OpenFile[]): Promise<'clean' | 'save' | 'discard' | 'cancel'> => {
         const startedIn = generation.current
         const dirty = candidates.filter(f => f.isDirty)
-        if (dirty.length === 0) return true
+        if (dirty.length === 0) return 'clean'
         const choice = await chooseAction({
             title: dirty.length === 1 ? `Save changes to ${dirty[0].name}?` : `Save changes to ${dirty.length} files?`,
             message: 'Unsaved changes will be lost if you continue without saving.',
@@ -389,18 +413,23 @@ export function useOpenFiles({
                 { id: 'save', label: dirty.length === 1 ? 'Save' : 'Save all', variant: 'primary' }
             ]
         })
-        if (startedIn !== generation.current) return false
+        if (startedIn !== generation.current) return 'cancel'
         if (choice === 'save') {
             for (const file of dirty) {
-                if (startedIn !== generation.current || !(await saveFile(file.path))) return false
+                if (startedIn !== generation.current || !(await saveFile(file.path))) return 'cancel'
             }
-            if (startedIn !== generation.current) return false
+            if (startedIn !== generation.current) return 'cancel'
             const dirtyPaths = new Set(dirty.map(d => d.path))
-            if (filesRef.current.some(f => dirtyPaths.has(f.path) && f.isDirty)) return false
-            return true
+            if (filesRef.current.some(f => dirtyPaths.has(f.path) && f.isDirty)) return 'cancel'
+            return 'save'
         }
-        return choice === 'discard'
+        return choice === 'discard' ? 'discard' : 'cancel'
     }, [saveFile])
+
+    /** Prompts once for any dirty files in `candidates`. Returns true if caller may proceed. */
+    const promptAndSaveDirty = useCallback(async (candidates: OpenFile[]): Promise<boolean> => {
+        return (await promptDirtyDecision(candidates)) !== 'cancel'
+    }, [promptDirtyDecision])
 
     /** Closes every tab except `keep`; asks once when any of them has unsaved changes. */
     const closeMany = useCallback(async (keep?: string): Promise<boolean> => {
@@ -468,8 +497,11 @@ export function useOpenFiles({
 
     /** Prompts to save dirty files before switching folders (without closing tabs prematurely). */
     const confirmDirtyBeforeSwitch = useCallback(async (): Promise<boolean> => {
-        return promptAndSaveDirty(filesRef.current)
-    }, [promptAndSaveDirty])
+        const decision = await promptDirtyDecision(filesRef.current)
+        if (decision === 'cancel') return false
+        discardConfirmedRef.current = decision === 'discard'
+        return true
+    }, [promptDirtyDecision])
 
     const reopenClosedTab = useCallback(async () => {
         while (closedStackRef.current.length > 0) {
@@ -496,20 +528,34 @@ export function useOpenFiles({
     }, [setFiles])
 
     const renamePath = useCallback((oldPath: string, newPath: string) => {
-        const oldNorm = oldPath.replace(/\\/g, '/')
-        const newNorm = newPath.replace(/\\/g, '/')
+        const oldNorm = normalizePath(oldPath).replace(/\/+$/, '')
+        const newNorm = newPath.replace(/\\/g, '/').replace(/\/+$/, '')
         const remap = (raw: string) => {
-            const p = raw.replace(/\\/g, '/')
-            return p === oldNorm || p.startsWith(oldNorm + '/') ? newNorm + p.slice(oldNorm.length) : raw
+            const p = normalizePath(raw)
+            const rawSlash = raw.replace(/\\/g, '/')
+            return p === oldNorm || p.startsWith(oldNorm + '/') ? newNorm + rawSlash.slice(oldNorm.length) : raw
         }
 
-        // Collect affected old paths first — never dispose Monaco models inside a React updater.
-        const affectedOldPaths = filesRef.current
-            .filter(f => {
-                const p = f.path.replace(/\\/g, '/')
-                return p === oldNorm || p.startsWith(oldNorm + '/')
-            })
-            .map(f => f.path)
+        // Collect affected old -> new paths first — never dispose Monaco models inside a React updater.
+        const affected = filesRef.current
+            .map(f => ({ oldP: f.path, newP: remap(f.path), isDirty: f.isDirty, content: f.content }))
+            .filter(entry => entry.newP !== entry.oldP)
+
+        const rescheduledAutoSave: string[] = []
+        for (const { oldP, newP, isDirty } of affected) {
+            if (autoSaveTimers.current.has(oldP) || (isDirty && autoSaveRef.current === 'afterDelay' && canEditRef.current)) {
+                rescheduledAutoSave.push(newP)
+            }
+            const queued = saveQueues.current.get(oldP)
+            if (queued) {
+                saveQueues.current.delete(oldP)
+                saveQueues.current.set(newP, queued)
+                void queued.finally(() => {
+                    if (saveQueues.current.get(newP) === queued) saveQueues.current.delete(newP)
+                })
+            }
+            clearAutoSaveTimer(oldP)
+        }
 
         setFiles(prev => prev.map(f => {
             const nextPath = remap(f.path)
@@ -520,18 +566,25 @@ export function useOpenFiles({
         setActivePath(prev => (prev ? remap(prev) : prev))
         mruRef.current = mruRef.current.map(remap)
         closedStackRef.current = closedStackRef.current.map(remap)
-        affectedOldPaths.forEach(p => {
-            clearAutoSaveTimer(p)
-            onDisposeModelRef.current(p)
+
+        affected.forEach(({ oldP, newP, content }) => {
+            onDisposeModelRef.current(oldP)
+            disposeWorkspaceExtraLib(oldP)
+            syncWorkspaceExtraLib(newP, content)
         })
+        if (affected.length === 0) {
+            disposeWorkspaceExtraLib(oldPath)
+        }
+        rescheduledAutoSave.forEach(p => scheduleAutoSave(p))
         onRenamedPathRef.current?.(oldPath, newPath)
-    }, [setFiles, setActivePath, clearAutoSaveTimer])
+    }, [setFiles, setActivePath, clearAutoSaveTimer, scheduleAutoSave])
 
     /** A file or folder vanished from disk: drop clean tabs, mark dirty ones deleted. */
     const handleDeleted = useCallback((deletedPath: string, notifyDirty = false) => {
-        const gone = deletedPath.replace(/\\/g, '/')
+        const gone = normalizePath(deletedPath).replace(/\/+$/, '')
+        disposeWorkspaceExtraLib(deletedPath)
         const matching = filesRef.current.filter(f => {
-            const p = f.path.replace(/\\/g, '/')
+            const p = normalizePath(f.path)
             return p === gone || p.startsWith(gone + '/')
         })
         if (matching.length === 0) return
@@ -559,8 +612,46 @@ export function useOpenFiles({
 
     // Files changed or deleted on disk by the agent, git or another tool.
     useFolderChanges(folder, async change => {
-        if (change.event === 'unlink' || change.event === 'unlinkDir') {
+        const key = normalizePath(change.path)
+        if (change.event === 'add' || change.event === 'change') {
+            const pendingUnlink = pendingUnlinkTimers.current.get(key)
+            if (pendingUnlink !== undefined) {
+                clearTimeout(pendingUnlink)
+                pendingUnlinkTimers.current.delete(key)
+            }
+        }
+        if (change.event === 'unlinkDir') {
             handleDeleted(change.path, true)
+            return
+        }
+        if (change.event === 'unlink') {
+            // Delay clean-tab close by 150ms + recheck fileExists so atomic saves (unlink+rename) don't close open tabs.
+            const existing = pendingUnlinkTimers.current.get(key)
+            if (existing !== undefined) clearTimeout(existing)
+            const unlinkedIn = generation.current
+            const targetPath = change.path
+            pendingUnlinkTimers.current.set(key, setTimeout(() => {
+                pendingUnlinkTimers.current.delete(key)
+                if (unlinkedIn !== generation.current) return
+                void (async () => {
+                    const exists = await api()?.fileExists?.(targetPath)
+                    if (unlinkedIn !== generation.current) return
+                    if (exists === true) {
+                        const open = filesRef.current.find(f => samePath(f.path, targetPath))
+                        if (open && !open.isDirty) {
+                            const disk = await api()?.fs?.readFile(open.path)
+                            if (disk?.success && disk.content != null && unlinkedIn === generation.current) {
+                                setFiles(prev => prev.map(f => (f.path === open.path && !f.isDirty && f.content === open.content
+                                    ? { ...f, content: editorText(disk.content), diskContent: disk.content }
+                                    : f)))
+                                syncWorkspaceExtraLib(open.path, editorText(disk.content))
+                            }
+                        }
+                        return
+                    }
+                    handleDeleted(targetPath, true)
+                })()
+            }, UNLINK_RECHECK_DELAY_MS))
             return
         }
         if (change.event !== 'change') return
@@ -575,16 +666,23 @@ export function useOpenFiles({
         syncWorkspaceExtraLib(file.path, editorText(result.content))
     })
 
-    // MRU Ctrl+Tab cycling: keep a stable snapshot while Ctrl/Meta is held, promote on keyup.
+    // MRU Ctrl+Tab cycling: keep a stable snapshot while Ctrl/Meta is held, promote on keyup or window blur.
     useEffect(() => {
-        const onKeyUp = (e: KeyboardEvent) => {
-            if ((e.key === 'Control' || e.key === 'Meta') && mruSessionRef.current) {
+        const finishMru = () => {
+            if (mruSessionRef.current) {
                 mruSessionRef.current = null
                 promoteMru(activeRef.current)
             }
         }
+        const onKeyUp = (e: KeyboardEvent) => {
+            if (e.key === 'Control' || e.key === 'Meta') finishMru()
+        }
         window.addEventListener('keyup', onKeyUp)
-        return () => window.removeEventListener('keyup', onKeyUp)
+        window.addEventListener('blur', finishMru)
+        return () => {
+            window.removeEventListener('keyup', onKeyUp)
+            window.removeEventListener('blur', finishMru)
+        }
     }, [promoteMru])
 
     const cycle = useCallback((delta: 1 | -1) => {
@@ -643,9 +741,15 @@ export function useOpenFiles({
 
     // A new folder starts with no tabs; tabs from a previous session are restored.
     useEffect(() => {
+        const snapshotForCapture = () => (
+            discardConfirmedRef.current
+                ? filesRef.current.map(f => ({ ...f, isDirty: false }))
+                : filesRef.current
+        )
         if (ready.current && scope.current.folder) {
-            captureEditorState(scope.current.spaceId, scope.current.folder, filesRef.current, activeRef.current)
+            captureEditorState(scope.current.spaceId, scope.current.folder, snapshotForCapture(), activeRef.current)
         }
+        discardConfirmedRef.current = false
         const prevOpenPaths = filesRef.current.map(f => f.path)
         clearAllAutoSaveTimers()
         const currentGeneration = ++generation.current
@@ -666,14 +770,24 @@ export function useOpenFiles({
             if (generation.current !== currentGeneration) return
             const paths = recovered?.paths ?? (record?.folder === folder ? record.openFiles : [])
             const drafts = new Map(recovered?.files.map(file => [file.path, file]) ?? [])
-            for (const path of [...new Set([...paths, ...drafts.keys()])]) {
+            const seenNorm = new Set<string>()
+            const orderedPaths: string[] = []
+            for (const candidate of [...paths, ...drafts.keys()]) {
+                const key = normalizePath(candidate)
+                if (seenNorm.has(key)) continue
+                seenNorm.add(key)
+                orderedPaths.push(candidate)
+            }
+            for (const path of orderedPaths) {
                 if (generation.current !== currentGeneration) return
                 const draft = drafts.get(path)
                 if (draft && validate(path, true)) {
                     const disk = await api()?.fs?.readFile(path)
                     if (generation.current !== currentGeneration) return
                     const alreadySaved = disk?.success && editorText(disk.content) === draft.content
-                    setFiles(prev => [...prev, { ...draft, isDirty: !alreadySaved, ...(alreadySaved ? { diskContent: disk.content } : {}) }])
+                    setFiles(prev => prev.some(f => samePath(f.path, path))
+                        ? prev
+                        : [...prev, { ...draft, isDirty: !alreadySaved, ...(alreadySaved ? { diskContent: disk.content } : {}) }])
                     setActivePath(path)
                 } else {
                     await openFileInternal(path, undefined, undefined, { silentMissing: true })
@@ -692,7 +806,12 @@ export function useOpenFiles({
         })
         return () => {
             clearAllAutoSaveTimers()
-            if (ready.current) captureEditorState(spaceId, folder, filesRef.current, activeRef.current)
+            if (ready.current) {
+                const filesToCapture = discardConfirmedRef.current
+                    ? filesRef.current.map(f => ({ ...f, isDirty: false }))
+                    : filesRef.current
+                captureEditorState(spaceId, folder, filesToCapture, activeRef.current)
+            }
             const unmountPaths = filesRef.current.map(f => f.path)
             generation.current++
             unmountPaths.forEach(p => onDisposeModelRef.current(p))
@@ -742,7 +861,7 @@ export function useOpenFiles({
             if (detail?.path) void openFile(detail.path, detail.line, detail.column)
         }
         const onApplyFix = (e: Event) => {
-            const detail = (e as CustomEvent<{ path: string; content: string; line?: number }>).detail
+            const detail = (e as CustomEvent<{ path: string; content: string; line?: number; baseContent?: string }>).detail
             if (!detail?.path || detail.content == null) return
             if (!canEditRef.current) {
                 addNotification('Your role in this workspace is read-only; fixes cannot be applied.', 'warning')
@@ -752,19 +871,51 @@ export function useOpenFiles({
             if (!target) return
             const appliedIn = generation.current
             const name = baseName(target)
-            const existing = filesRef.current.find(f => samePath(f.path, target))
-            if (existing) {
-                if (detail.line) setReveal({ path: existing.path, line: detail.line, nonce: Date.now() })
-                setFiles(prev => prev.map(f => (samePath(f.path, target) ? { ...f, content: detail.content, isDirty: true } : f)))
-                setActivePath(existing.path)
-                addNotification(`Fix applied to ${name}. Review it, then save.`, 'info')
-                return
-            }
-            // Load diskContent first so compare-and-write conflict detection remains intact on save.
             void (async () => {
+                const existing = filesRef.current.find(f => samePath(f.path, target))
+                if (existing) {
+                    const baseMismatch = typeof detail.baseContent === 'string' && editorText(detail.baseContent) !== existing.content
+                    if (existing.isDirty || baseMismatch) {
+                        const choice = await chooseAction({
+                            title: existing.isDirty ? `Overwrite unsaved changes in ${name}?` : `${name} changed since fix was generated`,
+                            message: existing.isDirty
+                                ? `${name} has unsaved edits in the editor. Applying this fix will replace your current buffer.`
+                                : `The current buffer for ${name} differs from the version this fix was generated for. Apply anyway?`,
+                            choices: [
+                                { id: 'cancel', label: 'Cancel' },
+                                { id: 'apply', label: 'Apply over unsaved changes', variant: 'primary' }
+                            ]
+                        })
+                        if (appliedIn !== generation.current || choice !== 'apply') return
+                    }
+                    if (detail.line) setReveal({ path: existing.path, line: detail.line, nonce: Date.now() })
+                    setFiles(prev => prev.map(f => (samePath(f.path, target) ? { ...f, content: detail.content, isDirty: true } : f)))
+                    setActivePath(existing.path)
+                    addNotification(`Fix applied to ${name}. Review it, then save.`, 'info')
+                    return
+                }
+                // Load diskContent first so compare-and-write conflict detection remains intact on save.
                 const disk = await api()?.fs?.readFile(target)
                 if (appliedIn !== generation.current) return
                 const diskContent = disk?.success && typeof disk.content === 'string' ? disk.content : undefined
+                const reopened = filesRef.current.find(f => samePath(f.path, target))
+                const baseMismatch = typeof detail.baseContent === 'string'
+                    && (reopened
+                        ? editorText(detail.baseContent) !== reopened.content
+                        : diskContent !== undefined && editorText(detail.baseContent) !== editorText(diskContent))
+                if (reopened?.isDirty || baseMismatch) {
+                    const choice = await chooseAction({
+                        title: reopened?.isDirty ? `Overwrite unsaved changes in ${name}?` : `${name} changed since fix was generated`,
+                        message: reopened?.isDirty
+                            ? `${name} has unsaved edits in the editor. Applying this fix will replace your current buffer.`
+                            : `${name} has changed since this fix was generated. Apply anyway?`,
+                        choices: [
+                            { id: 'cancel', label: 'Cancel' },
+                            { id: 'apply', label: 'Apply over unsaved changes', variant: 'primary' }
+                        ]
+                    })
+                    if (appliedIn !== generation.current || choice !== 'apply') return
+                }
                 if (detail.line) setReveal({ path: target, line: detail.line, nonce: Date.now() })
                 setFiles(prev => prev.some(f => samePath(f.path, target))
                     ? prev.map(f => (samePath(f.path, target) ? { ...f, content: detail.content, isDirty: true } : f))

@@ -12,10 +12,13 @@ import { stopAllDebugSessions } from '../handlers/debug'
 import { abortAllModelDownloads } from '../handlers/model-download'
 import { unloadLocalModel } from '../handlers/llm-inference'
 import { disposeAutoUpdater } from '../handlers/update-handler'
+import { disposeAllWatchers } from '../handlers/file-system'
 import { getDependencyManager } from '../terminal/dependencyManager'
 import { stopAllAgentProcesses } from '../agent/exec'
 import { cancelAllAiRequests } from '../ai'
 import { nativeHelperService } from './native-helper-service'
+import { rustCoreService } from './rustCoreService'
+import { mcpManager } from '../agent/mcpClient'
 import { performanceAcceleration } from './Performance_Acceleration'
 
 export interface StopReport {
@@ -177,7 +180,10 @@ export async function shutdownApp(): Promise<StopReport> {
         settleVoid(unloadLocalModel()),
         settleVoid(cleanupHtmlPreviewFiles()),
         settleVoid(disposeTerminalService()),
-        settleVoid(nativeHelperService.dispose())
+        settleVoid(disposeAllWatchers()),
+        settleVoid(nativeHelperService.dispose()),
+        settleVoid(rustCoreService.dispose()),
+        settleVoid(mcpManager.dispose())
     ])
     return report
 }

@@ -54,6 +54,7 @@ export interface SpaceMemberInfo {
 
 export interface MemberState {
     userId: string                          // Current user's ID
+    localUserId: string                     // Alias for userId used across collaboration & team chat
     displayName: string                     // Current user's display name
     spaceMembers: Record<string, SpaceMemberInfo>  // spaceId -> members
 
@@ -85,10 +86,13 @@ export interface MemberState {
     popPendingAction: (spaceId: string) => ModerationAction | undefined
 }
 
+const initialUserId = getOrCreateUserId()
+
 export const useMemberStore = create<MemberState>()(
     persist(
         (set, get) => ({
-            userId: getOrCreateUserId(),
+            userId: initialUserId,
+            localUserId: initialUserId,
             displayName: getDisplayName(),
             spaceMembers: {},
 
@@ -210,10 +214,11 @@ export const useMemberStore = create<MemberState>()(
             },
 
             updateMemberRole: (spaceId, userId, role) => {
-                const { spaceMembers, canIManage } = get()
+                const { spaceMembers, canIManage, getMyRole } = get()
                 const space = spaceMembers[spaceId]
+                const myRole = getMyRole(spaceId)
 
-                if (!space || !canIManage(spaceId, userId)) return
+                if (!space || !canIManage(spaceId, userId) || !canManageRole(myRole, role)) return
 
                 // Validate role
                 const validRoles: WorkspaceRole[] = ['admin', 'member', 'viewer']
@@ -491,8 +496,21 @@ export const useMemberStore = create<MemberState>()(
 
                 return {
                     userId: state.userId,
+                    localUserId: state.userId,
                     displayName: state.displayName,
                     spaceMembers: clampedSpaceMembers
+                }
+            },
+            merge: (persistedState, currentState) => {
+                const merged = {
+                    ...currentState,
+                    ...(persistedState as Partial<MemberState>)
+                }
+                const canonicalId = merged.userId || currentState.userId
+                return {
+                    ...merged,
+                    userId: canonicalId,
+                    localUserId: canonicalId
                 }
             }
         }

@@ -14,19 +14,26 @@ import { parseArguments, postJson, ProviderError, readSse, TruncatedStreamError 
 /** Reasoning effort mapping for OpenAI-compatible reasoning providers. */
 const EFFORT: Record<Effort, string> = { low: 'low', medium: 'medium', high: 'high', max: 'max' }
 
-/** Per-provider request fields. Sampling parameters are left out: all three ignore or reject them while thinking. */
+/** Per-provider request fields. Sampling parameters are left out while thinking: reasoning models ignore or reject them. */
 function providerParams(provider: ProviderId, request: ChatRequest): Record<string, unknown> {
     const maxTokens = request.maxTokens ?? (provider === 'local-server' ? 4096 : 32000)
-    const effort = request.effort ? { reasoning_effort: EFFORT[request.effort] } : {}
+    const disableThinking = request.disableThinking === true
+    const effort = !disableThinking && request.effort ? { reasoning_effort: EFFORT[request.effort] } : {}
+    const temp = disableThinking && request.temperature !== undefined ? { temperature: request.temperature } : {}
     switch (provider) {
         case 'moonshot':
-            return { max_completion_tokens: maxTokens, ...effort }
+            return { max_completion_tokens: maxTokens, ...effort, ...temp }
         case 'zai':
-            return { max_tokens: maxTokens, thinking: { type: 'enabled' }, ...effort }
+            return {
+                max_tokens: maxTokens,
+                thinking: { type: disableThinking ? 'disabled' : 'enabled' },
+                ...effort,
+                ...temp
+            }
         case 'deepseek':
-            return { max_tokens: maxTokens, ...effort }
+            return { max_tokens: maxTokens, ...effort, ...temp }
         default:
-            return { max_tokens: maxTokens }
+            return { max_tokens: maxTokens, ...(request.temperature !== undefined ? { temperature: request.temperature } : {}) }
     }
 }
 
@@ -68,6 +75,7 @@ export interface ChatCompletionsOptions {
 
 interface PartialCall {
     id: string
+    syntheticId?: boolean
     name: string
     args: string
 }
@@ -179,13 +187,25 @@ export async function streamChatCompletions(request: ChatRequest, options: ChatC
             for (const part of delta.tool_calls ?? []) {
                 const index = resolveCallIndex(part)
                 let call = calls.get(index)
+                const partId = typeof part.id === 'string' && part.id ? part.id : ''
                 if (!call) {
-                    call = { id: part.id || `call_${index}_${Date.now().toString(36)}`, name: part.function?.name ?? '', args: '' }
+                    call = {
+                        id: partId || `call_${index}_${Date.now().toString(36)}`,
+                        syntheticId: !partId,
+                        name: part.function?.name ?? '',
+                        args: ''
+                    }
                     calls.set(index, call)
                     if (call.name) emit({ type: 'tool-call-start', id: call.id, name: call.name })
-                } else if (part.function?.name && !call.name) {
-                    call.name = part.function.name
-                    emit({ type: 'tool-call-start', id: call.id, name: call.name })
+                } else {
+                    if (call.syntheticId && partId) {
+                        call.id = partId
+                        call.syntheticId = false
+                    }
+                    if (part.function?.name && !call.name) {
+                        call.name = part.function.name
+                        emit({ type: 'tool-call-start', id: call.id, name: call.name })
+                    }
                 }
                 const args = part.function?.arguments
                 if (typeof args === 'string' && args) {
@@ -193,7 +213,9 @@ export async function streamChatCompletions(request: ChatRequest, options: ChatC
                     emit({ type: 'tool-call-delta', id: call.id, delta: args })
                 } else if (args && typeof args === 'object') {
                     // Some providers send arguments as an object instead of a string.
-                    call.args = JSON.stringify(args)
+                    const serialized = JSON.stringify(args)
+                    call.args = serialized
+                    emit({ type: 'tool-call-delta', id: call.id, delta: serialized })
                 }
             }
             if (typeof choice.finish_reason === 'string' && choice.finish_reason) finish = choice.finish_reason

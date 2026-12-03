@@ -23,8 +23,12 @@ export function AdvancedSettings() {
     }
 
     const clearCache = async () => {
-        const result = await window.electronAPI?.code?.clearCache?.()
-        addNotification(result?.success === false ? `Couldn't clear the cache: ${result.error ?? 'unknown error'}` : 'Run cache cleared', result?.success === false ? 'error' : 'success')
+        try {
+            const result = await window.electronAPI?.code?.clearCache?.()
+            addNotification(result?.success === false ? `Couldn't clear the cache: ${result.error ?? 'unknown error'}` : 'Run cache cleared', result?.success === false ? 'error' : 'success')
+        } catch (e) {
+            addNotification(`Couldn't clear the cache: ${e instanceof Error ? e.message : String(e)}`, 'error')
+        }
     }
 
     const stopAll = async () => {
@@ -37,8 +41,8 @@ export function AdvancedSettings() {
         if (!ok) return
         setStopping(true)
         try {
-            const result = await window.electronAPI?.nukeProcesses?.('hard') as { success?: boolean; message?: string } | undefined
-            if (result?.success === false) addNotification(`Couldn't stop everything: ${result.message ?? 'unknown error'}`, 'error')
+            const result = await window.electronAPI?.nukeProcesses?.('hard') as { success?: boolean; message?: string; error?: string } | undefined
+            if (result?.success === false) addNotification(`Couldn't stop everything: ${result.message ?? result.error ?? 'unknown error'}`, 'error')
             else addNotification(result?.message ?? 'All processes stopped', 'success')
         } catch (e) {
             addNotification(`Couldn't stop processes: ${e instanceof Error ? e.message : String(e)}`, 'error')

@@ -59,10 +59,13 @@ export function Dialog({
     const onKeyDown = (e: KeyboardEvent) => {
         if (e.key !== 'Tab' || !panelRef.current) return
         const items = focusableWithin(panelRef.current)
-        if (items.length === 0) return
+        if (items.length === 0) {
+            e.preventDefault()
+            return
+        }
         const first = items[0]
         const last = items[items.length - 1]
-        if (e.shiftKey && document.activeElement === first) {
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === panelRef.current)) {
             e.preventDefault()
             last.focus()
         } else if (!e.shiftKey && document.activeElement === last) {

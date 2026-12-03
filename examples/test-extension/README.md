@@ -4,8 +4,8 @@ A minimal VS Code-compatible extension fixture verifying Kalynt's extension host
 
 ## Contributed Commands
 
-- `Kalynt Test: Hello World` (`kalynt-test.helloWorld`) — activates the extension and displays a `"Hello from Kalynt!"` notification.
-- `Kalynt Test: Show Current Date` (`kalynt-test.showDate`) — displays the current local date and time.
+- `Kalynt Test: Hello World` (`kalyntTest.hello`) — activates the extension and displays a `"Hello from Kalynt!"` notification.
+- `Kalynt Test: Show Current Date` (`kalyntTest.showDate`) — displays the current local date and time.
 
 ## Build & Install
 

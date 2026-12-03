@@ -79,12 +79,18 @@ export const listDirectoryTool: AgentTool = {
         const path = resolvePath(ctx.workspace, args.path || '.')
         const result = await api().fs.readDir(path)
         if (!result?.success) return fail(cleanError(result?.error ?? 'Could not list the folder.'))
-        const items = (result.items ?? []) as Array<{ name: string; isDirectory: boolean; size?: number }>
+        const items = (result.items ?? []) as Array<{ name: string; path?: string; isDirectory: boolean; size?: number }>
         items.sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory) || a.name.localeCompare(b.name))
         const lines = items.map(i => i.isDirectory ? `${i.name}/` : `${i.name}${i.size !== undefined ? `  (${formatSize(i.size)})` : ''}`)
+        const relDir = relativePath(ctx.workspace, path)
+        const prefix = relDir && relDir !== '.' ? `${relDir.replace(/\/+$/, '')}/` : ''
+        const displayItems = items.map(i => {
+            const rel = i.path ? relativePath(ctx.workspace, i.path) : `${prefix}${i.name}`
+            return i.isDirectory ? `${rel.replace(/\/+$/, '')}/` : rel
+        })
         return {
             content: lines.length ? lines.join('\n') : '(empty folder)',
-            display: { type: 'files', items: items.map(i => i.isDirectory ? `${i.name}/` : i.name), total: items.length, truncated: false }
+            display: { type: 'files', items: displayItems, total: items.length, truncated: false }
         }
     }
 }

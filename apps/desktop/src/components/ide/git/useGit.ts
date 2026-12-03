@@ -132,6 +132,7 @@ export interface DiscardOptions {
 export function useGit(folder: string | null, visible: boolean) {
     const addNotification = useNotificationStore(s => s.addNotification)
     const [isRepo, setIsRepo] = useState<boolean | null>(null)
+    const [repoRoot, setRepoRoot] = useState<string | null>(null)
     const [branch, setBranch] = useState('')
     const [branches, setBranches] = useState<string[]>([])
     const [ahead, setAhead] = useState(0)
@@ -158,6 +159,7 @@ export function useGit(folder: string | null, visible: boolean) {
             if (gen !== generation.current) return
             if (!status?.success) {
                 setIsRepo(false)
+                setRepoRoot(null)
                 setChanges([])
                 setStashes([])
                 publishGitChanges(folder, [])
@@ -165,6 +167,7 @@ export function useGit(folder: string | null, visible: boolean) {
             }
             const nextChanges = toChanges(status.status)
             setIsRepo(true)
+            setRepoRoot(typeof status.repoRoot === 'string' && status.repoRoot ? status.repoRoot : folder)
             setBranch(status.status.current || 'HEAD')
             setAhead(status.status.ahead || 0)
             setBehind(status.status.behind || 0)
@@ -205,6 +208,7 @@ export function useGit(folder: string | null, visible: boolean) {
             debounce.current = null
         }
         setIsRepo(null)
+        setRepoRoot(null)
         setBranch('')
         setBranches([])
         setAhead(0)
@@ -286,16 +290,17 @@ export function useGit(folder: string | null, visible: boolean) {
             }
         }
         if (dirtySet.length === 0) return []
-        const rootClean = folder.replace(/[\\/]+$/, '')
+        const rootClean = (repoRoot ?? folder).replace(/[\\/]+$/, '')
         return paths.filter(rel => {
             const full = `${rootClean}/${rel.replace(/^\/+/, '')}`
             return dirtySet.some(d => samePath(d, full) || samePath(d, rel))
         })
-    }, [folder])
+    }, [folder, repoRoot])
 
     const repo = folder ?? ''
+    const isParentRepo = !!folder && !!repoRoot && !samePath(repoRoot.replace(/[\\/]+$/, ''), folder.replace(/[\\/]+$/, ''))
     return {
-        isRepo, branch, branches, ahead, behind, tracking, changes, commits, stashes, busy, loading, error,
+        isRepo, repoRoot, isParentRepo, branch, branches, ahead, behind, tracking, changes, commits, stashes, busy, loading, error,
         clearError: () => setError(null),
         refresh,
         init: () => act('Initialize', () => git()?.init(repo), 'Repository initialized'),

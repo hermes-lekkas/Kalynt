@@ -8,7 +8,7 @@ import * as path from 'path'
 import * as fs from 'fs'
 import * as os from 'os'
 import { app } from 'electron'
-import extractZip from 'extract-zip'
+import { extractZipSafely } from '../utils/safeZip'
 import { downloadFile } from '../services/runtimes/http'
 
 // Marketplace downloads start at Open VSX; extension ids become folder names.
@@ -57,8 +57,8 @@ export async function unpackVsix(vsixPath: string, extensionsDir: string, before
     const tempDir = path.join(os.tmpdir(), `kalynt-ext-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`)
     fs.mkdirSync(tempDir, { recursive: true })
     try {
-        // extract-zip rejects entries that would land outside tempDir.
-        await extractZip(vsixPath, { dir: tempDir })
+        // Safe zero-dependency ZIP extraction rejects traversal, symlinks, and zip bombs.
+        await extractZipSafely(vsixPath, tempDir)
         const source = path.join(tempDir, 'extension')
         const manifestPath = path.join(source, 'package.json')
         if (!fs.existsSync(manifestPath)) throw new Error('Invalid VSIX: missing extension/package.json')
@@ -74,8 +74,8 @@ export async function unpackVsix(vsixPath: string, extensionsDir: string, before
             await beforeReplace(id)
             fs.rmSync(target, { recursive: true, force: true })
         }
-        // Copy rather than rename: the temp folder may be on another drive.
-        fs.cpSync(source, target, { recursive: true })
+        // Copy without preserving symlinks (safeZip already rejected symlinks).
+        fs.cpSync(source, target, { recursive: true, dereference: false })
         return id
     } catch (error) {
         throw new Error(`Failed to install extension: ${(error as Error).message}`)

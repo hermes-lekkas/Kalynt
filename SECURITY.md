@@ -17,9 +17,10 @@ Kalynt is built around a local-first, least-privilege security model. We assume 
 
 | Version | Supported | Notes |
 | --- | --- | --- |
-| **2.1.x** | Yes | Current stable release (collaboration protocol v2) |
-| **2.0.x** | No | Please upgrade to 2.1.x (save open files before updating) |
-| **1.0.x (beta)** | No | Discontinued; please upgrade to 2.1.x |
+| **2.2.x** | Yes | Current stable release (Electron 42, CodeQL hardened, collaboration protocol v2) |
+| **2.1.x** | No | Superseded by 2.2.x; upgrade in place |
+| **2.0.x** | No | Please upgrade to 2.2.x (save open files before updating) |
+| **1.0.x (beta)** | No | Discontinued; please upgrade to 2.2.x |
 
 ---
 
@@ -84,6 +85,17 @@ We aim to acknowledge reports within **48 hours** and provide a fix or mitigatio
 ---
 
 ## Security Changelog
+
+### v2.2.0 (2026-12-04)
+- **Electron & runtime dependency hardening:** Upgraded Electron to `42.11.18`, `simple-git` to `4.1.0`, `electron-updater` to `6.8.11`, `vite` to `7.3.8`, `uuid` to `11.1.1`, and `electron-builder` to `26.18.0`, resolving all runtime npm audit vulnerabilities (`npm audit --omit=dev` clean).
+- **CodeQL static-analysis remediation (17 alerts resolved):**
+  - Replaced regex-based HTML stripping in `electron/agent/web.ts` with a linear-time state-machine parser (`electron/agent/htmlToText.ts`), eliminating ReDoS and incomplete multi-character sanitization findings.
+  - Enforced strict `http:`/`https:` URL protocol allowlisting on agent web fetches.
+  - Removed `process.env.COMSPEC` shell fallback in `electron/handlers/code-exec/binaries.ts`.
+  - Replaced dynamic code-interpolated paths in test harnesses with safe runtime bindings.
+- **Traversal-safe archive extraction:** Removed the deprecated `extract-zip` dependency and standardized VSIX and tool archive extraction on `electron/utils/safeZip.ts`.
+- **Git environment isolation (`simple-git` v4):** Added explicit stripping of unsafe `GIT_*`, `PAGER`, `EDITOR`, and `VISUAL` environment variables in `electron/handlers/git.ts`.
+- **Sandboxed preload regression guard:** Replaced `node:crypto` usage in `electron/preload.ts` with Web Crypto `globalThis.crypto` and added automated `preload.test.mjs` verification so sandboxed preload bundles never regress to Node built-in imports.
 
 ### v2.1.0 (2026-11-21)
 - **Collaboration protocol v2:** Deterministic room salt + PBKDF2→HKDF key separation (`AES-256-GCM` + `HMAC-SHA256` + non-secret `keyCheck`), explicit mixed-version vs. wrong-password detection, and fail-closed rejection of plaintext/truncated packets (including zero-prefixed AES-GCM IVs).

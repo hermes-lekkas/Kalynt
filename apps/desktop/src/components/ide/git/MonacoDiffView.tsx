@@ -21,7 +21,7 @@ interface MonacoDiffViewProps {
 }
 
 export default function MonacoDiffView({ original, modified, language, sideBySide }: MonacoDiffViewProps) {
-    const theme = useAppStore(s => s.theme)
+    const resolvedTheme = useAppStore(s => s.resolvedTheme)
     const editorFontSize = useLayoutStore(s => s.editorFontSize)
     const containerRef = useRef<HTMLDivElement>(null)
     const controllerRef = useRef<ManagedDiffController<MonacoEditor.IDiffEditorConstructionOptions> | null>(null)
@@ -47,7 +47,7 @@ export default function MonacoDiffView({ original, modified, language, sideBySid
 
     const optionsRef = useRef(options)
     optionsRef.current = options
-    const themeName = theme === 'light' ? EDITOR_THEMES.light : EDITOR_THEMES.dark
+    const themeName = EDITOR_THEMES[resolvedTheme]
     const themeRef = useRef(themeName)
     themeRef.current = themeName
 

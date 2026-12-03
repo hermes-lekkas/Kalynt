@@ -4,7 +4,7 @@
  * Reviews workspace code files with the selected model and lists bugs,
  * security problems and improvements with explicit scope and outcome reporting.
  */
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronRight, ScanSearch, Square } from 'lucide-react'
 import {
     getScanLimits,
@@ -66,6 +66,28 @@ export function WorkspaceReview({ folder, model }: { folder: string | null; mode
     const [showErrors, setShowErrors] = useState(false)
     const [showOmitted, setShowOmitted] = useState(false)
     const scanGenRef = useRef(0)
+
+    // Cancel any active scan and clear findings when workspace changes or component unmounts.
+    useEffect(() => {
+        scanGenRef.current += 1
+        void workspaceScanService.stopScan()
+        setRunning(false)
+        setStopping(false)
+        setProgress(null)
+        setOutcome(null)
+        setSummaryMessage(null)
+        setIssues([])
+        setErrors([])
+        setOmitted([])
+        setStats(null)
+        setFilter('all')
+        setShowErrors(false)
+        setShowOmitted(false)
+        return () => {
+            scanGenRef.current += 1
+            void workspaceScanService.stopScan()
+        }
+    }, [folder])
 
     const activeLimits = useMemo(() => getScanLimits(scope, model.choice.mode), [scope, model.choice.mode])
 
@@ -264,7 +286,14 @@ export function WorkspaceReview({ folder, model }: { folder: string | null; mode
                             { id: 'full', label: 'Full' }
                         ]}
                     />
-                    <Button size="sm" onClick={() => void start(scope)}>Review again</Button>
+                    <Button
+                        size="sm"
+                        disabled={!model.ready}
+                        title={model.ready ? 'Run review again' : 'Connect a model to run a review'}
+                        onClick={() => void start(scope)}
+                    >
+                        Review again
+                    </Button>
                 </div>
             </div>
             {issues.length > 0 && (

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "kalynt-core"
+version = "2.2.0"
+edition = "2021"
+description = "Zero-dependency native Rust acceleration engine for Kalynt IDE"
+license = "AGPL-3.0-only"
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = true
+strip = true
+codegen-units = 1

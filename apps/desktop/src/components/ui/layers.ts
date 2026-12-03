@@ -21,6 +21,7 @@ const LAYER_Z_MAX_OFFSET = 1800
 
 function handleKeyDown(e: KeyboardEvent) {
     if (e.key !== 'Escape' || e.defaultPrevented) return
+    if (e.target instanceof Element && e.target.closest('[data-escape-handles="clear"]')) return
     const top = stack[stack.length - 1]
     if (!top) return
     e.preventDefault()

@@ -9,6 +9,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import { sendToWindow } from '../utils/window'
 import { findBinary, killProcessTree, wrapWindowsCommand } from '../handlers/code-exec/binaries'
+import { managedEnv } from '../services/runtimes/manifest'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
 import path from 'node:path'
@@ -193,6 +194,13 @@ export class DependencyManager extends EventEmitter {
             return { success: false, error: 'No package manager detected in workspace' }
         }
 
+        if (manager.name === 'maven' || manager.name === 'gradle') {
+            return {
+                success: false,
+                error: `${manager.name} does not support installing a single package via CLI; add it to ${manager.manifestFile} and run Install All.`
+            }
+        }
+
         // Check venv pip first when present, before falling back to system pip
         const commandToUse = this.resolveManagerCommand(manager, options.workspacePath)
         if (!(await this.isBinaryAvailable(commandToUse))) {
@@ -202,17 +210,36 @@ export class DependencyManager extends EventEmitter {
             }
         }
 
+        if (!PACKAGE_SPEC.test(packageName)) {
+            return { success: false, error: `"${packageName}" is not a valid package name` }
+        }
+        if (options.version && !PACKAGE_SPEC.test(options.version)) {
+            return { success: false, error: `"${options.version}" is not a valid package version` }
+        }
+
         const args = buildInstallArgs(manager, {
             global: options.global,
             dev: options.dev
         })
 
-        const versionSep = manager.languageId === 'python' ? '==' : '@'
-        const pkgSpec = options.version ? `${packageName}${versionSep}${options.version}` : packageName
-        if (!PACKAGE_SPEC.test(pkgSpec)) {
-            return { success: false, error: `"${pkgSpec}" is not a valid package name` }
+        if (manager.name === 'dotnet' || manager.name === 'bundler' || manager.name === 'gem') {
+            args.push(packageName)
+            if (options.version) {
+                args.push('--version', options.version)
+            }
+        } else {
+            const versionSep =
+                manager.languageId === 'python'
+                    ? '=='
+                    : manager.name === 'composer' || manager.name === 'pub'
+                        ? ':'
+                        : '@'
+            const pkgSpec = options.version ? `${packageName}${versionSep}${options.version}` : packageName
+            if (!PACKAGE_SPEC.test(pkgSpec)) {
+                return { success: false, error: `"${pkgSpec}" is not a valid package name` }
+            }
+            args.push(pkgSpec)
         }
-        args.push(pkgSpec)
 
         return this.runCommand(commandToUse, args, options.workspacePath)
     }
@@ -243,9 +270,18 @@ export class DependencyManager extends EventEmitter {
                 args = ['install']
                 break
             case 'pip':
-            case 'pip3':
-                args = ['install', '-r', 'requirements.txt']
+            case 'pip3': {
+                const hasRequirements = fs.existsSync(path.join(workspacePath, 'requirements.txt'))
+                const hasPyproject = fs.existsSync(path.join(workspacePath, 'pyproject.toml'))
+                if (hasRequirements) {
+                    args = ['install', '-r', 'requirements.txt']
+                } else if (hasPyproject) {
+                    args = ['install', '-e', '.']
+                } else {
+                    return { success: false, error: 'Neither requirements.txt nor pyproject.toml was found in the workspace.' }
+                }
                 break
+            }
             case 'cargo':
                 args = ['build']
                 break
@@ -285,6 +321,12 @@ export class DependencyManager extends EventEmitter {
         if (!manager) {
             return { success: false, error: 'No package manager detected in workspace' }
         }
+        if (manager.name === 'maven' || manager.name === 'gradle') {
+            return {
+                success: false,
+                error: `${manager.name} does not support uninstalling a single package via CLI; edit ${manager.manifestFile} directly.`
+            }
+        }
 
         if (!PACKAGE_SPEC.test(packageName)) {
             return { success: false, error: `"${packageName}" is not a valid package name` }
@@ -301,6 +343,12 @@ export class DependencyManager extends EventEmitter {
         const manager = await this.detectPackageManager(workspacePath)
         if (!manager) {
             return { success: false, error: 'No package manager detected in workspace' }
+        }
+        if (packageName && (manager.name === 'maven' || manager.name === 'gradle')) {
+            return {
+                success: false,
+                error: `${manager.name} does not support updating a single package via CLI; edit ${manager.manifestFile} or update all dependencies.`
+            }
         }
 
         const commandToUse = this.resolveManagerCommand(manager, workspacePath)
@@ -404,6 +452,7 @@ export class DependencyManager extends EventEmitter {
                         windowsVerbatimArguments: wrapped.windowsVerbatimArguments,
                         env: {
                             ...process.env,
+                            ...managedEnv(),
                             PATH: getEnhancedPATH()
                         }
                     })

@@ -13,6 +13,8 @@ export interface RuntimeSource {
     exe: string
     /** rustup-style installers are run instead of unpacked. */
     installer?: boolean
+    /** Optional upstream SHA-256 hex digest for integrity verification. */
+    sha256?: string
 }
 
 const isWin = process.platform === 'win32'
@@ -36,11 +38,16 @@ async function node(): Promise<RuntimeSource> {
 }
 
 async function go(): Promise<RuntimeSource> {
-    const releases = await getJson<{ version: string; stable: boolean; files: { filename: string; os: string; arch: string; kind: string }[] }[]>('https://go.dev/dl/?mode=json')
+    const releases = await getJson<{ version: string; stable: boolean; files: { filename: string; os: string; arch: string; kind: string; sha256?: string }[] }[]>('https://go.dev/dl/?mode=json')
     const release = releases.find(r => r.stable)
     const file = release?.files.find(f => f.kind === 'archive' && f.os === (isWin ? 'windows' : isMac ? 'darwin' : 'linux') && f.arch === (arm ? 'arm64' : 'amd64'))
     if (!release || !file) throw new Error('No Go download for this system')
-    return { version: release.version.replace(/^go/, ''), url: `https://go.dev/dl/${file.filename}`, exe: 'go' }
+    return {
+        version: release.version.replace(/^go/, ''),
+        url: `https://go.dev/dl/${file.filename}`,
+        exe: 'go',
+        sha256: typeof file.sha256 === 'string' && file.sha256 ? file.sha256 : undefined
+    }
 }
 
 const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
@@ -63,13 +70,19 @@ async function java(): Promise<RuntimeSource> {
 }
 
 async function zig(): Promise<RuntimeSource> {
-    const index = await getJson<Record<string, Record<string, { tarball?: string }>>>('https://ziglang.org/download/index.json')
+    const index = await getJson<Record<string, Record<string, { tarball?: string; shasum?: string }>>>('https://ziglang.org/download/index.json')
     const versions = Object.keys(index).filter(v => /^\d+\.\d+\.\d+$/.test(v))
         .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
     const key = `${arm ? 'aarch64' : 'x86_64'}-${isWin ? 'windows' : isMac ? 'macos' : 'linux'}`
     const version = versions.find(v => index[v][key]?.tarball)
     if (!version) throw new Error('No Zig download for this system')
-    return { version, url: index[version][key].tarball!, exe: 'zig' }
+    const entry = index[version][key]
+    return {
+        version,
+        url: entry.tarball!,
+        exe: 'zig',
+        sha256: typeof entry.shasum === 'string' && entry.shasum ? entry.shasum : undefined
+    }
 }
 
 const SOURCES: Record<string, () => Promise<RuntimeSource>> = {
@@ -79,7 +92,8 @@ const SOURCES: Record<string, () => Promise<RuntimeSource>> = {
     java,
     zig,
     deno: async () => ({ version: 'latest', url: `https://github.com/denoland/deno/releases/latest/download/deno-${triple()}.zip`, exe: 'deno' }),
-    bun: async () => ({ version: 'latest', url: `https://github.com/oven-sh/bun/releases/latest/download/bun-${isWin ? 'windows' : isMac ? 'darwin' : 'linux'}-${arm ? 'aarch64' : 'x64'}.zip`, exe: 'bun' }),
+    // Bun does not publish a native windows-aarch64 archive; Windows ARM64 runs the x64 build.
+    bun: async () => ({ version: 'latest', url: `https://github.com/oven-sh/bun/releases/latest/download/bun-${isWin ? 'windows' : isMac ? 'darwin' : 'linux'}-${isWin ? 'x64' : (arm ? 'aarch64' : 'x64')}.zip`, exe: 'bun' }),
     rust: async () => ({ version: 'stable', url: `https://static.rust-lang.org/rustup/dist/${triple()}/rustup-init${isWin ? '.exe' : ''}`, exe: 'cargo', installer: true })
 }
 

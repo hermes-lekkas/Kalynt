@@ -9,6 +9,9 @@ import path from 'node:path'
 
 const isProduction = process.env.NODE_ENV === 'production'
 
+const webHost = process.env.KALYNT_WEB_HOST || '127.0.0.1'
+const allowRemoteHosts = Boolean(process.env.KALYNT_WEB_HOST && process.env.KALYNT_WEB_HOST !== '127.0.0.1' && process.env.KALYNT_WEB_HOST !== 'localhost')
+
 export default defineConfig({
     plugins: [
         react(),
@@ -28,17 +31,17 @@ export default defineConfig({
         exclude: ['node-pty', 'electron']
     },
     server: {
-        host: '0.0.0.0',
+        host: webHost,
         port: 5000,
-        allowedHosts: true,
+        ...(allowRemoteHosts ? { allowedHosts: true } : {}),
         headers: {
             'Cache-Control': 'no-cache, no-store, must-revalidate',
         },
     },
     preview: {
-        host: '0.0.0.0',
+        host: webHost,
         port: 5000,
-        allowedHosts: true,
+        ...(allowRemoteHosts ? { allowedHosts: true } : {}),
     },
     build: {
         outDir: 'dist',

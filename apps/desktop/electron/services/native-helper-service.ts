@@ -4,6 +4,7 @@
 import { spawn, ChildProcess } from 'child_process'
 import * as path from 'path'
 import * as fs from 'fs'
+import { StringDecoder } from 'node:string_decoder'
 import { app, BrowserWindow } from 'electron'
 import { EventEmitter } from 'events'
 
@@ -26,15 +27,20 @@ interface JSONRPCMessage {
 class NativeHelperService extends EventEmitter {
     private process: ChildProcess | null = null
     private requestId = 0
-    private pendingRequests = new Map<number, { resolve: (res: any) => void, reject: (err: Error) => void }>()
+    private pendingRequests = new Map<number, { resolve: (res: any) => void, reject: (err: Error) => void, timer: NodeJS.Timeout }>()
     private buffer = ''
+    private stdoutDecoder = new StringDecoder('utf8')
     private mainWindow: BrowserWindow | null = null
+    private initialized = false
 
     constructor() {
         super()
-        if (process.platform === 'darwin') {
-            this.init()
-        }
+    }
+
+    private ensureInitialized() {
+        if (this.initialized || process.platform !== 'darwin') return
+        this.initialized = true
+        this.init()
     }
 
     private init() {
@@ -50,31 +56,36 @@ class NativeHelperService extends EventEmitter {
         try {
             const proc = spawn(helperPath)
             this.process = proc
+            this.stdoutDecoder = new StringDecoder('utf8')
 
             proc.on('error', (error) => {
                 console.error('[NativeHelper] Process error:', error)
                 if (this.process === proc) this.process = null
                 this.rejectAllPending(new Error(`Native helper error: ${error.message}`))
+                this.emit('disconnected', error)
             })
 
             proc.stdin?.on('error', (error) => {
                 console.error('[NativeHelper] Stdin error:', error)
             })
 
-            proc.stdout?.on('data', (data) => {
-                this.buffer += data.toString()
+            proc.stdout?.on('data', (data: Buffer) => {
+                this.buffer += this.stdoutDecoder.write(data)
                 this.processBuffer()
             })
 
-            proc.stderr?.on('data', (data) => {
-                console.error('[NativeHelper] Error:', data.toString())
+            proc.stderr?.on('data', (data: Buffer) => {
+                console.error('[NativeHelper] Error:', data.toString('utf8'))
             })
 
             proc.on('close', (code) => {
                 console.log(`[NativeHelper] Closed with code ${code}`)
+                this.buffer += this.stdoutDecoder.end()
+                if (this.buffer.trim()) this.processBuffer()
                 if (this.process === proc) this.process = null
                 this.buffer = ''
                 this.rejectAllPending(new Error(`Native helper exited with code ${code ?? 'unknown'}`))
+                this.emit('disconnected', code)
             })
         } catch (error) {
             console.error('[NativeHelper] Failed to spawn:', error)
@@ -83,6 +94,7 @@ class NativeHelperService extends EventEmitter {
 
     private rejectAllPending(error: Error) {
         for (const [, pending] of this.pendingRequests) {
+            clearTimeout(pending.timer)
             pending.reject(error)
         }
         this.pendingRequests.clear()
@@ -101,12 +113,13 @@ class NativeHelperService extends EventEmitter {
                     // It's a response
                     const pending = this.pendingRequests.get(message.id)
                     if (pending) {
+                        clearTimeout(pending.timer)
+                        this.pendingRequests.delete(message.id)
                         if (message.error) {
                             pending.reject(new Error(message.error.message))
                         } else {
                             pending.resolve(message.result)
                         }
-                        this.pendingRequests.delete(message.id)
                     }
                 } else if (message.method) {
                     // It's a notification/event
@@ -118,7 +131,8 @@ class NativeHelperService extends EventEmitter {
         }
     }
 
-    async request(method: string, params?: any): Promise<any> {
+    async request(method: string, params?: any, timeoutMs = 10_000): Promise<any> {
+        this.ensureInitialized()
         if (!this.process || !this.process.stdin?.writable) {
             throw new Error('Native helper not running')
         }
@@ -132,18 +146,27 @@ class NativeHelperService extends EventEmitter {
         }
 
         return new Promise((resolve, reject) => {
-            this.pendingRequests.set(id, { resolve, reject })
+            const timer = setTimeout(() => {
+                const pending = this.pendingRequests.get(id)
+                if (pending) {
+                    this.pendingRequests.delete(id)
+                    pending.reject(new Error(`Native helper request "${method}" timed out after ${timeoutMs}ms`))
+                }
+            }, timeoutMs)
+            this.pendingRequests.set(id, { resolve, reject, timer })
             try {
                 this.process?.stdin?.write(JSON.stringify(req) + '\n', (err) => {
                     if (err) {
                         const pending = this.pendingRequests.get(id)
                         if (pending) {
+                            clearTimeout(pending.timer)
                             this.pendingRequests.delete(id)
                             pending.reject(err)
                         }
                     }
                 })
             } catch (err) {
+                clearTimeout(timer)
                 this.pendingRequests.delete(id)
                 reject(err instanceof Error ? err : new Error(String(err)))
             }
@@ -151,6 +174,7 @@ class NativeHelperService extends EventEmitter {
     }
 
     isAvailable(): boolean {
+        this.ensureInitialized()
         return this.process !== null
     }
 

@@ -203,16 +203,20 @@ function readThemeFileRecursive(
   if (resolved !== rootResolved && !resolved.startsWith(rootResolved + path.sep)) {
     throw new Error(`Theme path escapes extension directory: ${filePath}`)
   }
-  if (visited.has(resolved)) {
-    return { colors: {}, tokenColors: [] }
-  }
-  visited.add(resolved)
-
   if (!fs.existsSync(resolved)) {
     throw new Error(`Theme file not found: ${resolved}`)
   }
+  const realRoot = fs.realpathSync(rootResolved)
+  const realResolved = fs.realpathSync(resolved)
+  if (realResolved !== realRoot && !realResolved.startsWith(realRoot + path.sep)) {
+    throw new Error(`Theme symlink escapes extension directory: ${filePath}`)
+  }
+  if (visited.has(realResolved)) {
+    return { colors: {}, tokenColors: [] }
+  }
+  visited.add(realResolved)
 
-  const parsed = parseJsonc(fs.readFileSync(resolved, 'utf-8'))
+  const parsed = parseJsonc(fs.readFileSync(realResolved, 'utf-8'))
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error(`Invalid theme JSON in ${resolved}`)
   }
@@ -317,13 +321,19 @@ export function readMetadata(extensionPath: string): ExtensionMetadata | null {
       ? manifest.main.trim()
       : undefined
 
+    const publisher = typeof manifest.publisher === 'string' ? manifest.publisher.trim() : ''
+    const name = typeof manifest.name === 'string' ? manifest.name.trim() : ''
+    if (!publisher || !name) {
+      return null
+    }
+
     return {
-      id: `${manifest.publisher}.${manifest.name}`,
-      name: manifest.name,
-      displayName: manifest.displayName || manifest.name,
+      id: `${publisher}.${name}`,
+      name,
+      displayName: manifest.displayName || name,
       version: manifest.version,
       description: manifest.description || '',
-      publisher: manifest.publisher || 'unknown',
+      publisher,
       main,
       contributes: manifest.contributes || {},
       activationEvents: Array.isArray(manifest.activationEvents) ? manifest.activationEvents : [],
@@ -347,7 +357,12 @@ export function scanExtensionDir(extensionsDir: string): Map<string, ExtensionMe
 
     for (const entry of entries) {
       const extensionPath = path.join(extensionsDir, entry)
-      const stat = fs.statSync(extensionPath)
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(extensionPath)
+      } catch {
+        continue
+      }
 
       if (!stat.isDirectory()) continue
 

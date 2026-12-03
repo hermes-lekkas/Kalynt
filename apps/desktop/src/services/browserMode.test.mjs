@@ -18,7 +18,7 @@ const { electronAPIShim } = await import(`data:text/javascript;base64,${Buffer.f
 
 test('QA-30: electronShim reports explicit unsupported error instead of silent cancellation for fs.openFolder', async () => {
     assert.equal(electronAPIShim.platform, 'browser')
-    assert.equal(await electronAPIShim.getVersion(), '2.1.0-web')
+    assert.equal(await electronAPIShim.getVersion(), '2.2.0-web')
     assert.deepEqual(await electronAPIShim.consumePendingDeepLinks(), [])
 
     const res = await electronAPIShim.fs.openFolder()

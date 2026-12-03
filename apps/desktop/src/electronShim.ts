@@ -103,6 +103,8 @@ const fsShim = {
     createDir: noopAsync,
     delete: noopAsync,
     rename: noopAsync,
+    copyPath: noopAsync,
+    indexWorkspace: noopAsync,
     watchDir: noopAsync,
     unwatchDir: noopAsync,
     onChange: noopReturn,
@@ -143,6 +145,7 @@ const runtimeMgmtShim = {
 
 const safeStorageShim = {
     isAvailable: () => Promise.resolve(false),
+    getBackendStatus: () => Promise.resolve({ available: false, backend: 'none', isBasicText: false, secure: false }),
     set: noopAsync,
     get: () => Promise.resolve({ success: false, value: null, error: 'Not available in web mode' }),
     hasKey: () => Promise.resolve({ success: true, hasKey: false }),
@@ -155,7 +158,7 @@ const updateShim = {
     checkForUpdates: () => Promise.resolve({ success: true, updateAvailable: false }),
     downloadUpdate: noopAsync,
     installUpdate: noopAsync,
-    getVersion: () => Promise.resolve({ success: true, version: '2.1.0-web' }),
+    getVersion: () => Promise.resolve({ success: true, version: '2.2.0-web' }),
     getStatus: () => Promise.resolve({ success: true, checking: false, downloading: false }),
     onUpdateChecking: noopReturn,
     onUpdateAvailable: noopReturn,
@@ -250,16 +253,18 @@ const debugShim = {
     removeListeners: noop,
 }
 
+const rejectWeb = () => Promise.reject(new Error('Not available in web mode'))
+
 const extensionsShim = {
     scan: () => Promise.resolve([]),
-    activate: noopAsync,
+    activate: rejectWeb,
     deactivate: noopVoidAsync,
-    install: noopAsync,
+    install: rejectWeb,
     uninstall: noopVoidAsync,
     list: () => Promise.resolve([]),
     active: () => Promise.resolve([]),
     contributions: () => Promise.resolve({}),
-    executeCommand: noopAsync,
+    executeCommand: rejectWeb,
     loadTheme: () => Promise.resolve(null),
     startHost: noopVoidAsync,
     stopHost: noopVoidAsync,
@@ -308,7 +313,7 @@ const windowControlsShim = {
 export const electronAPIShim = {
     platform: 'browser' as const,
     getAppPath: () => Promise.resolve('/'),
-    getVersion: () => Promise.resolve('2.1.0-web'),
+    getVersion: () => Promise.resolve('2.2.0-web'),
     getModelsDirectory: () => Promise.resolve('/models'),
     getHardwareInfo: () => Promise.resolve({
         cpuCores: typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4,
@@ -343,6 +348,8 @@ export const electronAPIShim = {
     cancelDownload: noopAsync,
     pauseDownload: noopAsync,
     resumeDownload: noopAsync,
+    listPartialDownloads: () => Promise.resolve([]),
+    rustCoreStatus: () => Promise.resolve({ available: false, binaryPath: null, running: false }),
     onDownloadProgress: noopReturn,
     loadModel: noopAsync,
     unloadModel: noopAsync,
@@ -415,7 +422,16 @@ export const electronAPIShim = {
         loadSession: async () => null,
         saveSession: async () => ({ ok: false, error: 'Saving conversations needs the desktop app.' }),
         flushSession: () => ({ ok: false, error: 'Saving conversations needs the desktop app.' }),
-        deleteSession: async () => ({ ok: false, error: 'Deleting conversations needs the desktop app.' })
+        deleteSession: async () => ({ ok: false, error: 'Deleting conversations needs the desktop app.' }),
+        runDiagnosticsCheck: async () => ({ ok: false, output: '', exitCode: null, error: 'Diagnostics require the desktop app.' })
+    },
+    mcp: {
+        listServers: async () => [],
+        refresh: async () => ({ ok: true, servers: [] }),
+        listTools: async () => [],
+        callTool: async () => ({ ok: false, content: '', error: 'MCP servers require the desktop app.' }),
+        toggleServer: async () => ({ ok: false, error: 'MCP servers require the desktop app.' }),
+        onStatusChange: noopReturn
     },
     editorState: {
         load: async (spaceId: string, folder: string) => {

@@ -24,6 +24,9 @@ const BINARY_EXTENSIONS = new Set([
     'xls', 'xlsx', 'exe', 'dll', 'so', 'dylib', 'bin', 'pyc', 'wasm', 'o', 'a', 'class', 'jar', 'lock'
 ])
 
+const MAX_PATTERN_LENGTH = 500
+const MAX_BRACE_EXPANSIONS = 64
+
 export const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 export function isBinaryFile(fileName: string): boolean {
@@ -31,8 +34,60 @@ export function isBinaryFile(fileName: string): boolean {
     return BINARY_EXTENSIONS.has(ext)
 }
 
-/** Builds the search pattern, or returns an error message for an invalid regex. */
+/** Rejects regexes with nested quantifiers or catastrophic backtracking shapes (mirrors main-process guard). */
+export function isUnsafeRegex(pattern: string): boolean {
+    if (pattern.length > MAX_PATTERN_LENGTH) return true
+    const stack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = []
+    let inClass = false
+    let quantifiers = 0
+    for (let i = 0; i < pattern.length; i++) {
+        const ch = pattern[i]
+        if (ch === '\\') {
+            const next = pattern[i + 1]
+            if (next && next >= '1' && next <= '9') {
+                if (stack.length > 0 || /[+*?{]/.test(pattern[i + 2] ?? '')) return true
+            }
+            i++
+            continue
+        }
+        if (inClass) {
+            if (ch === ']') inClass = false
+            continue
+        }
+        if (ch === '[') { inClass = true; continue }
+        if (ch === '(') {
+            stack.push({ hasQuantifier: false, hasAlternation: false })
+            continue
+        }
+        if (ch === '|') {
+            if (stack.length) stack[stack.length - 1].hasAlternation = true
+            continue
+        }
+        if (ch === ')') {
+            const frame = stack.pop()
+            if (!frame) continue
+            const after = pattern[i + 1]
+            const groupQuantified = after === '+' || after === '*' || after === '{'
+            if (groupQuantified && (frame.hasQuantifier || frame.hasAlternation)) return true
+            if (stack.length && (frame.hasQuantifier || groupQuantified)) {
+                stack[stack.length - 1].hasQuantifier = true
+            }
+            continue
+        }
+        if (ch === '+' || ch === '*' || ch === '{') {
+            quantifiers++
+            if (quantifiers > 24) return true
+            if (stack.length) stack[stack.length - 1].hasQuantifier = true
+        }
+    }
+    return false
+}
+
+/** Builds the search pattern, or returns an error message for an invalid or unsafe regex. */
 export function buildPattern(query: string, options: SearchOptions): RegExp | string {
+    if (options.regex && isUnsafeRegex(query)) {
+        return 'Regular expression is too complex or may backtrack excessively.'
+    }
     let source = options.regex ? query : escapeRegex(query)
     if (options.wholeWord) source = `\\b(?:${source})\\b`
     try {
@@ -116,9 +171,29 @@ export function splitList(value: string): string[] {
 }
 
 function expandBraces(pattern: string): string[] {
-    const match = /\{([^{}]+)\}/.exec(pattern)
-    if (!match) return [pattern]
-    return match[1].split(',').flatMap(part => expandBraces(pattern.slice(0, match.index) + part + pattern.slice(match.index + match[0].length)))
+    let current = [pattern]
+    while (current.length < MAX_BRACE_EXPANSIONS) {
+        let expandedAny = false
+        const next: string[] = []
+        for (const item of current) {
+            const match = /\{([^{}]+)\}/.exec(item)
+            if (!match) {
+                next.push(item)
+                continue
+            }
+            expandedAny = true
+            const prefix = item.slice(0, match.index)
+            const suffix = item.slice(match.index + match[0].length)
+            for (const part of match[1].split(',')) {
+                next.push(prefix + part + suffix)
+                if (next.length >= MAX_BRACE_EXPANSIONS) break
+            }
+            if (next.length >= MAX_BRACE_EXPANSIONS) break
+        }
+        current = next
+        if (!expandedAny) break
+    }
+    return current.slice(0, MAX_BRACE_EXPANSIONS)
 }
 
 function globRegex(pattern: string): RegExp {
@@ -135,6 +210,16 @@ function globRegex(pattern: string): RegExp {
     return new RegExp(`^${source}$`, 'i')
 }
 
+/** Normalizes extension shorthands (`ts`, `.ts` -> `**\/*.ts`) for main-process search backends. */
+export function normalizeBackendGlob(raw: string): string {
+    const pattern = raw.trim().replace(/\\/g, '/').replace(/^\.\//, '')
+    if (!pattern) return pattern
+    if (/[*?{]/.test(pattern) || pattern.includes('/')) return pattern
+    if (pattern.startsWith('.')) return `**/*${pattern}`
+    if (pattern.includes('.')) return `**/${pattern}`
+    return `**/*.${pattern}`
+}
+
 /** Accepts extension shorthand, names and workspace-relative glob patterns. */
 export function matchesInclude(fileName: string, include: string[]): boolean {
     if (include.length === 0) return true
@@ -145,5 +230,25 @@ export function matchesInclude(fileName: string, include: string[]): boolean {
         if (/[*?{]/.test(pattern) || pattern.includes('/')) return globRegex(pattern).test(pattern.includes('/') ? relative : name)
         if (pattern.startsWith('.')) return name.endsWith(pattern)
         return name === pattern || name.endsWith(`.${pattern}`)
+    }))
+}
+
+/**
+ * Matches exclude entries by exact path segment, exact filename, or explicit glob.
+ * Unlike `matchesInclude`, bare tokens like `build`, `dist`, or `target` NEVER match
+ * file extensions (so `meson.build`, `.env.dist`, and `foo.target` stay searchable).
+ */
+export function matchesExclude(fileName: string, exclude: string[]): boolean {
+    if (exclude.length === 0) return false
+    const relative = fileName.replace(/\\/g, '/').replace(/^\.\//, '')
+    const segments = relative.split('/').map(s => s.toLowerCase())
+    const name = segments[segments.length - 1] ?? ''
+    return exclude.some(raw => expandBraces(raw).some(value => {
+        const pattern = value.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').toLowerCase()
+        if (!pattern) return false
+        if (/[*?{]/.test(pattern) || pattern.includes('/')) {
+            return globRegex(pattern).test(pattern.includes('/') ? relative : name)
+        }
+        return name === pattern || segments.includes(pattern)
     }))
 }

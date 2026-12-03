@@ -81,11 +81,34 @@ class EncryptionService {
     private roomKeyChecks: Map<string, string> = new Map()
     private keyAccessOrder: string[] = [] // Track access order for LRU eviction
     private keyAccessTimes: Map<string, number> = new Map()
+    private activeRooms: Set<string> = new Set()
     private keyChangeListeners: Set<KeyChangeListener> = new Set()
     private cleanupInterval: ReturnType<typeof setInterval> | null = null
 
     constructor() {
         this.startKeyExpirationCheck()
+    }
+
+    markRoomActive(roomId: string): void {
+        const keyId = normalizeRoomKeyId(roomId)
+        if (!keyId) return
+        this.activeRooms.add(keyId)
+        if (this.roomKeys.has(keyId)) {
+            this.keyAccessTimes.set(keyId, Date.now())
+        }
+    }
+
+    markRoomInactive(roomId: string): void {
+        const keyId = normalizeRoomKeyId(roomId)
+        if (!keyId) return
+        this.activeRooms.delete(keyId)
+        if (this.roomKeys.has(keyId)) {
+            this.keyAccessTimes.set(keyId, Date.now())
+        }
+    }
+
+    isRoomActive(roomId: string): boolean {
+        return this.activeRooms.has(normalizeRoomKeyId(roomId))
     }
 
     private startKeyExpirationCheck(): void {
@@ -104,6 +127,10 @@ class EncryptionService {
         let expiredCount = 0
 
         for (const [roomId, lastAccess] of this.keyAccessTimes) {
+            if (this.activeRooms.has(roomId)) {
+                this.keyAccessTimes.set(roomId, now)
+                continue
+            }
             if (now - lastAccess > KEY_EXPIRATION_MS) {
                 this.roomKeys.delete(roomId)
                 this.roomHmacKeys.delete(roomId)
@@ -299,6 +326,14 @@ class EncryptionService {
     }
 
     async encryptSessionKey(sessionKey: CryptoKey, peerPublicKey: CryptoKey): Promise<string> {
+        if (!sessionKey.extractable) {
+            throw new Error(
+                '[Encryption] Cannot wrap a non-extractable session key; generate an extractable session key explicitly for RSA-OAEP key exchange.'
+            )
+        }
+        if (peerPublicKey.algorithm.name !== 'RSA-OAEP' || !peerPublicKey.usages.includes('encrypt')) {
+            throw new Error('[Encryption] Invalid peer public key for RSA-OAEP session key wrapping.')
+        }
         const rawKey = await crypto.subtle.exportKey('raw', sessionKey)
         const encrypted = await crypto.subtle.encrypt(
             { name: 'RSA-OAEP' },
@@ -325,7 +360,8 @@ class EncryptionService {
     }
 
     async encrypt(data: string | Uint8Array, key: CryptoKey): Promise<EncryptedPayload> {
-        const iv = crypto.getRandomValues(new Uint8Array(12))
+        const ivLength = this.config.algorithm === 'AES-CBC' ? 16 : 12
+        const iv = crypto.getRandomValues(new Uint8Array(ivLength))
         const encodedData = typeof data === 'string'
             ? new TextEncoder().encode(data)
             : data
@@ -368,13 +404,16 @@ class EncryptionService {
         const keyId = normalizeRoomKeyId(roomId)
 
         while (this.roomKeys.size >= MAX_ROOM_KEYS && this.keyAccessOrder.length > 0) {
-            const oldestRoomId = this.keyAccessOrder.shift()
-            if (oldestRoomId && oldestRoomId !== keyId) {
+            const evictIdx = this.keyAccessOrder.findIndex(id => id !== keyId && !this.activeRooms.has(id))
+            if (evictIdx === -1) break
+            const [oldestRoomId] = this.keyAccessOrder.splice(evictIdx, 1)
+            if (oldestRoomId) {
                 this.roomKeys.delete(oldestRoomId)
                 this.roomHmacKeys.delete(oldestRoomId)
                 this.roomSalts.delete(oldestRoomId)
                 this.roomKeyChecks.delete(oldestRoomId)
                 this.keyAccessTimes.delete(oldestRoomId)
+                this.notifyKeyChange(oldestRoomId, false)
                 console.log(`[Encryption] Evicted key for room ${oldestRoomId} (LRU)`)
             }
         }
@@ -471,6 +510,7 @@ class EncryptionService {
             clearInterval(this.cleanupInterval)
             this.cleanupInterval = null
         }
+        this.activeRooms.clear()
         this.clearAllRoomKeys()
         this.keyChangeListeners.clear()
     }

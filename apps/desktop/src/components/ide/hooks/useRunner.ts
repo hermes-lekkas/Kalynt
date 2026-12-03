@@ -213,15 +213,16 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
         try {
             if (typeof d.getScopes === 'function') {
                 const scopesRes = await d.getScopes(session, frame.id)
-                if (debugSessionId.current !== session || frameInspectGenRef.current !== inspectGen) return
+                if ((debugSessionId.current && debugSessionId.current !== session) || frameInspectGenRef.current !== inspectGen) return
                 const rawScopes: Scope[] = scopesRes?.success && Array.isArray(scopesRes.scopes) ? scopesRes.scopes : []
                 for (const sc of rawScopes) {
-                    if (debugSessionId.current !== session || frameInspectGenRef.current !== inspectGen) return
+                    if ((debugSessionId.current && debugSessionId.current !== session) || frameInspectGenRef.current !== inspectGen) return
                     const ref = Number(sc.variablesReference) || 0
-                    const varsRes = ref > 0
+                    // Fetch non-expensive scopes immediately; defer expensive scopes (e.g. Globals) until expanded.
+                    const varsRes = ref > 0 && !sc.expensive
                         ? await d.getVariables(session, ref).catch(() => null)
                         : null
-                    if (debugSessionId.current !== session || frameInspectGenRef.current !== inspectGen) return
+                    if ((debugSessionId.current && debugSessionId.current !== session) || frameInspectGenRef.current !== inspectGen) return
                     nextScopes.push({
                         name: sc.name,
                         variablesReference: ref,
@@ -234,7 +235,7 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
             // Adapter may not expose scopes/variables for this frame
         }
 
-        if (debugSessionId.current === session && frameInspectGenRef.current === inspectGen) {
+        if ((!debugSessionId.current || debugSessionId.current === session) && frameInspectGenRef.current === inspectGen) {
             setScopes(nextScopes)
             void evaluateWatchList(session, frame.id)
         }
@@ -327,7 +328,7 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
         }
 
         try {
-            const res = await api()?.debug.evaluate(session, trimmed, selectedFrameIdRef.current ?? undefined)
+            const res = await api()?.debug.evaluate(session, trimmed, selectedFrameIdRef.current ?? undefined, 'repl')
             if (res?.success && res.result) {
                 const value = String(res.result.result ?? '')
                 const outEntry: DebugConsoleEntry = {
@@ -377,9 +378,15 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
         setRunOutput(`▶ Running ${activeFile.name}\n`)
         focusBottom('output')
 
+        const MAX_OUTPUT_CHARS = 512_000
+        const appendCapped = (prev: string, chunk: string) => {
+            const next = prev + chunk
+            return next.length > MAX_OUTPUT_CHARS ? next.slice(-MAX_OUTPUT_CHARS) : next
+        }
+
         clearRunListeners()
         const offOutput = api()?.code.onOutput((data: { id: string; data: string }) => {
-            if (data.id === id && data.data) setRunOutput(prev => prev + data.data)
+            if (data.id === id && data.data) setRunOutput(prev => appendCapped(prev, data.data))
         })
         const offExit = api()?.code.onExit((data: { id: string; exitCode: number | null; signal?: string | null; phase?: string }) => {
             if (data.id !== id) return
@@ -393,19 +400,26 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
                 : data.exitCode === 0 ? '✓ Exited with code 0'
                     : data.exitCode !== null ? `✗ Exited with code ${data.exitCode}`
                         : data.signal ? `✗ Ended by ${data.signal}` : '✗ Didn’t start'
-            setRunOutput(prev => `${prev}${prev.endsWith('\n') ? '' : '\n'}${line}\n`)
+            setRunOutput(prev => appendCapped(prev, `${prev.endsWith('\n') ? '' : '\n'}${line}\n`))
         })
         if (typeof offOutput === 'function') runListeners.current.push(offOutput)
         if (typeof offExit === 'function') runListeners.current.push(offExit)
 
         // The file was just saved, so it runs in place and its imports resolve. No time limit: Stop ends it.
         const result = await api()?.code.execute({ id, filePath: activeFile.path, code: activeFile.content, language: activeFile.language, cwd: folder || undefined, timeoutMs: 0 })
-        // Failures that produced an exit event were already reported above.
-        if (!result?.success && executionId.current === id) {
-            setRunOutput(prev => `${prev}\n✗ Couldn't start: ${result?.error || 'unknown error'}\n`)
-            setIsRunning(false)
-            executionId.current = null
-            clearRunListeners()
+        // Reconcile immediately if execution already completed synchronously (e.g. HTML preview) without keeping Run stuck.
+        if (executionId.current === id) {
+            if (!result?.success) {
+                setRunOutput(prev => appendCapped(prev, `\n✗ Couldn't start: ${result?.error || 'unknown error'}\n`))
+                setIsRunning(false)
+                executionId.current = null
+                clearRunListeners()
+            } else if (typeof result.exitCode === 'number' && !result.running) {
+                if (result.stdout) setRunOutput(prev => appendCapped(prev, `${result.stdout}\n`))
+                setIsRunning(false)
+                executionId.current = null
+                clearRunListeners()
+            }
         }
     }, [activeFile, folder, saveFile, addNotification, focusBottom, clearRunListeners])
 
@@ -539,11 +553,17 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
             setDebugOutput(`▶ Starting ${config.name}\n`)
             adapterMissing.current = false
             debugStarting.current = true
+            terminatedSessionsRef.current.clear()
             const result = await api()?.debug.start(config, folder, activeFile?.path, initial)
             debugStarting.current = false
             if (result?.success && result.sessionId) {
-                debugSessionId.current = result.sessionId
-                setIsDebugging(true)
+                if (terminatedSessionsRef.current.has(result.sessionId)) {
+                    debugSessionId.current = null
+                    setIsDebugging(false)
+                } else {
+                    debugSessionId.current = result.sessionId
+                    setIsDebugging(true)
+                }
             } else {
                 const message = result?.error || "The debugger didn't start."
                 setDebugOutput(prev => `${prev}✗ ${message}\n`)
@@ -654,11 +674,19 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
         }
     }, [breakpoints])
 
+    const prevSyncedFilesRef = useRef<Set<string>>(new Set())
+    const terminatedSessionsRef = useRef<Set<string>>(new Set())
+
     // Keep the debug adapter's breakpoints in step with the gutter & DebugPanel toggles.
     useEffect(() => {
-        if (!isDebugging || !debugSessionId.current) return
+        if (!isDebugging || !debugSessionId.current) {
+            prevSyncedFilesRef.current.clear()
+            return
+        }
         const session = debugSessionId.current
+        const currentFiles = new Set<string>()
         breakpoints.forEach((lines, file) => {
+            currentFiles.add(file)
             const activeLines = lines.filter(line => !disabledBreakpoints.has(bpKey(file, line)))
             api()?.debug.setBreakpoints(
                 session,
@@ -668,6 +696,13 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
                 }))
             )?.catch?.((e: unknown) => console.error('Failed to sync breakpoints', file, e))
         })
+        // Send empty breakpoint arrays for files whose last breakpoint was removed.
+        for (const prevFile of prevSyncedFilesRef.current) {
+            if (!currentFiles.has(prevFile)) {
+                api()?.debug.setBreakpoints(session, prevFile, [])?.catch?.(() => undefined)
+            }
+        }
+        prevSyncedFilesRef.current = currentFiles
     }, [isDebugging, breakpoints, disabledBreakpoints])
 
     // Reset runner/debug state & breakpoints on folder change, and load tasks/configs for the new folder.
@@ -761,6 +796,10 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
             if (data?.sessionId && debugSessionId.current && data.sessionId !== debugSessionId.current) return
             const session = data?.sessionId ?? debugSessionId.current
             if (!session) return
+            if (!debugSessionId.current && debugStarting.current) {
+                debugSessionId.current = session
+                setIsDebugging(true)
+            }
             activeThreadId.current = data?.threadId
             setIsPaused(true)
             setPausedReason(data?.reason ?? 'paused')
@@ -788,8 +827,10 @@ export function useRunner({ folder, activeFile, saveFile }: Options) {
         }))
 
         offs.push(d?.onTerminated((data: { sessionId?: string }) => {
+            if (data?.sessionId) terminatedSessionsRef.current.add(data.sessionId)
             // stopDebug clears the id first and writes its own line.
-            if (!debugSessionId.current || (data?.sessionId && data.sessionId !== debugSessionId.current)) return
+            if (!debugSessionId.current && !debugStarting.current) return
+            if (debugSessionId.current && data?.sessionId && data.sessionId !== debugSessionId.current) return
             setIsDebugging(false)
             debugSessionId.current = null
             activeThreadId.current = undefined

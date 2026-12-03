@@ -5,11 +5,12 @@
  * initialize, launch (answered later by some adapters), wait for
  * 'initialized', set breakpoints, configurationDone, then the launch answer.
  */
+import * as fs from 'fs'
 import { spawn, type ChildProcess } from 'child_process'
 import type { BrowserWindow } from 'electron'
 import type { Breakpoint, DebugConfiguration, Scope, StackFrame, Variable } from '../../../src/types/debug'
 import { sendToWindow } from '../../utils/window'
-import { killProcessTree } from '../code-exec/binaries'
+import { killProcessTree, wrapWindowsCommand } from '../code-exec/binaries'
 import { AdapterMissingError, debugEnv, launchAdapter } from './adapters'
 import { prepareNativeProgram, resolveVariables } from './configurations'
 import { DapConnection, connectWithRetry, type DapMessage } from './transport'
@@ -40,6 +41,8 @@ interface Session {
     watches: WatchExpression[]
     /** Programs the adapter asked us to start through runInTerminal. */
     debuggees: ChildProcess[]
+    /** Temporary native debug binaries compiled for this session. */
+    tempArtifacts: string[]
 }
 
 // Launch configuration keys that only mean something to the editor.
@@ -84,11 +87,16 @@ export class DebugSessionManager {
         const output = (text: string, category = 'console') => this.send('debug:output', { sessionId, category, output: text })
 
         let resolved = resolveVariables(configuration, workspacePath, activeFile)
+        const tempArtifacts: string[] = []
         let connection: DapConnection
         try {
-            resolved = await prepareNativeProgram(resolved, text => output(text))
+            resolved = await prepareNativeProgram(resolved, text => output(text), {
+                sessionId,
+                trackArtifact: filePath => tempArtifacts.push(filePath)
+            })
             connection = await launchAdapter(resolved, workspacePath)
         } catch (error) {
+            await Promise.all(tempArtifacts.map(file => fs.promises.rm(file, { force: true }).catch(() => undefined)))
             // The failure is returned to the caller; only the install hint is an event.
             if (error instanceof AdapterMissingError) {
                 this.send('debug:adapter-missing', { type: error.type, requiredBinary: error.requiredBinary, installInstructions: error.installInstructions })
@@ -104,7 +112,8 @@ export class DebugSessionManager {
             activeConnection: connection,
             breakpoints: new Map(),
             watches: [],
-            debuggees: []
+            debuggees: [],
+            tempArtifacts
         }
         this.sessions.set(sessionId, session)
         this.wire(session, connection, false)
@@ -222,7 +231,14 @@ export class DebugSessionManager {
             return
         }
         const extra = Object.fromEntries(Object.entries(env ?? {}).filter(([, v]) => typeof v === 'string')) as Record<string, string>
-        const proc = spawn(args[0], args.slice(1), { cwd: cwd || undefined, env: debugEnv(extra), windowsHide: true })
+        const wrapped = wrapWindowsCommand(String(args[0]), args.slice(1).map(String))
+        const proc = spawn(wrapped.command, wrapped.args, {
+            cwd: cwd || undefined,
+            env: debugEnv(extra),
+            shell: false,
+            windowsHide: true,
+            windowsVerbatimArguments: wrapped.windowsVerbatimArguments
+        })
         session.debuggees.push(proc)
         proc.stdin?.on('error', () => undefined)
         const forward = (category: string) => (data: Buffer) => this.send('debug:output', { sessionId: session.id, category, output: data.toString() })
@@ -347,9 +363,9 @@ export class DebugSessionManager {
         return response.body?.variables ?? []
     }
 
-    async evaluate(sessionId: string, expression: string, frameId?: number): Promise<any> {
+    async evaluate(sessionId: string, expression: string, frameId?: number, context: 'watch' | 'repl' | 'hover' = 'watch'): Promise<any> {
         const session = this.get(sessionId)
-        const response = await this.targetConnection(session).request('evaluate', { expression, frameId, context: 'watch' })
+        const response = await this.targetConnection(session).request('evaluate', { expression, frameId, context })
         return response.body
     }
 
@@ -407,6 +423,10 @@ export class DebugSessionManager {
         }
         connection.dispose()
         await Promise.all(session.debuggees.map(killProcessTree))
+        if (session.tempArtifacts.length) {
+            await Promise.all(session.tempArtifacts.map(file => fs.promises.rm(file, { force: true }).catch(() => undefined)))
+            session.tempArtifacts = []
+        }
         this.send('debug:terminated', { sessionId })
     }
 

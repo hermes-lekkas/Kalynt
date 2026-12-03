@@ -14,7 +14,7 @@ import {
   setVolatileRoomPassword
 } from '../../../services/roomPasswordStore'
 import { disableRoomEncryption, initializeRoomEncryption } from '../../../services/encryptedProvider'
-import { getSpaceDocument } from '../../../hooks/useYjs'
+import { getSpaceDocument, destroySpaceIfUnreferenced } from '../../../hooks/useYjs'
 import type { ActivityItem, ConnectionDiagnostics, CollaborationTab } from '../types'
 import type { WorkspaceRole, MemberPermissions } from '../../../types/permissions'
 import { DEFAULT_PERMISSIONS, canKick, canBan } from '../../../types/permissions'
@@ -50,7 +50,9 @@ export function useCollaboration(spaceId: string | undefined) {
   const [joinError, setJoinError] = useState<string | null>(null)
 
   // Subscribe reactively to `spaceMembers[spaceId]` state (not stable action refs)
-  const spaceInfo = useMemberStore(s => (spaceId ? s.spaceMembers[spaceId] : undefined))
+  const spaceInfo = useMemberStore(s =>
+    spaceId ? (s.spaceMembers[spaceId] ?? s.spaceMembers[normalizeRoomId(spaceId)]) : undefined
+  )
   const currentUserId = useMemberStore(s => s.userId)
   const currentUserName = useMemberStore(s => s.displayName)
 
@@ -314,6 +316,7 @@ export function useCollaboration(spaceId: string | undefined) {
       }
 
       const wasAlreadyCurrent = Boolean(currentSpace && normalizeRoomId(currentSpace.id) === roomId)
+      const previousPassword = wasAlreadyCurrent ? await getRoomPassword(roomId) : null
       const doc = getSpaceDocument(roomId)
 
       if (effectivePassword) {
@@ -334,11 +337,20 @@ export function useCollaboration(spaceId: string | undefined) {
 
       const auth = await p2pService.waitForRoomAuth(roomId, 1500)
       if (auth.status === 'auth-failed' || auth.status === 'password-required') {
-        if (!wasAlreadyCurrent) {
-          p2pService.disconnect(roomId)
+        if (wasAlreadyCurrent) {
+          // Do NOT wipe a previously stored valid password when retrying on the active workspace
+          if (previousPassword) {
+            await initializeRoomEncryption(roomId, previousPassword)
+            await p2pService.reconnect(roomId, previousPassword, doc)
+          } else {
+            disableRoomEncryption(roomId)
+          }
+        } else {
+          await p2pService.disconnect(roomId)
+          disableRoomEncryption(roomId)
+          await clearRoomPassword(roomId)
+          destroySpaceIfUnreferenced(roomId)
         }
-        disableRoomEncryption(roomId)
-        await clearRoomPassword(roomId)
         throw new Error(
           auth.reason ||
           (auth.status === 'password-required'

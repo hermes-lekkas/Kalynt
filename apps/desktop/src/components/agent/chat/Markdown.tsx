@@ -4,7 +4,7 @@
  * A small Markdown renderer for chat. It builds React elements directly —
  * no HTML strings — so model output can never inject markup.
  */
-import { useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
 import { Check, Copy, CornerDownLeft, FileText } from 'lucide-react'
 import { useNotificationStore } from '../../../stores/notificationStore'
 import { highlightCode } from './syntaxHighlight'
@@ -19,19 +19,25 @@ type Block =
     | { kind: 'rule' }
     | { kind: 'para'; text: string }
 
+function decodeLocalMentionPath(raw: string): string {
+    return raw.replace(/%(28|29|25)/gi, (_m, hex: string) => hex === '28' ? '(' : hex === '29' ? ')' : '%')
+}
+
 function parseBlocks(source: string): Block[] {
     const lines = source.replace(/\r\n/g, '\n').split('\n')
     const blocks: Block[] = []
     let i = 0
     while (i < lines.length) {
         const line = lines[i]
-        const fence = line.match(/^\s*```\s*([\w+#.-]*)\s*$/)
+        const fence = line.match(/^\s*(`{3,})\s*([^\s`]*).*$/)
         if (fence) {
+            const ticks = fence[1].length
+            const closeRe = new RegExp(`^\\s*\`{${ticks},}\\s*$`)
             const body: string[] = []
             i++
-            while (i < lines.length && !/^\s*```\s*$/.test(lines[i])) body.push(lines[i++])
-            i++
-            blocks.push({ kind: 'code', lang: fence[1], text: body.join('\n') })
+            while (i < lines.length && !closeRe.test(lines[i])) body.push(lines[i++])
+            if (i < lines.length) i++
+            blocks.push({ kind: 'code', lang: fence[2], text: body.join('\n') })
             continue
         }
         if (!line.trim()) { i++; continue }
@@ -57,9 +63,18 @@ function parseBlocks(source: string): Block[] {
             continue
         }
         const body: string[] = []
-        while (i < lines.length && lines[i].trim() && !/^\s*```/.test(lines[i]) && !/^(#{1,4})\s/.test(lines[i]) && !/^\s*([-*•]|\d+[.)])\s+/.test(lines[i])) {
+        while (
+            i < lines.length
+            && lines[i].trim()
+            && !/^\s*`{3,}/.test(lines[i])
+            && !/^(#{1,4})\s/.test(lines[i])
+            && !/^\s*(---|\*\*\*)\s*$/.test(lines[i])
+            && !/^\s*>/.test(lines[i])
+            && !/^\s*([-*•]|\d+[.)])\s+/.test(lines[i])
+        ) {
             body.push(lines[i++])
         }
+        if (body.length === 0) body.push(lines[i++])
         blocks.push({ kind: 'para', text: body.join('\n') })
     }
     return blocks
@@ -88,7 +103,8 @@ function renderInline(text: string, keyPrefix: string): ReactNode[] {
         } else if (m[6]) {
             const parsed = /^@\[([^\]]+)\]\(([a-z0-9]+):\/\/(.+)\)$/.exec(token)
             if (parsed) {
-                const [, name, type, path] = parsed
+                const [, name, type, rawPath] = parsed
+                const path = type === 'local' ? decodeLocalMentionPath(rawPath) : rawPath
                 out.push(
                     <button
                         key={key}
@@ -188,8 +204,8 @@ function CodeBlock({ lang, text }: { lang: string; text: string }) {
     )
 }
 
-export function Markdown({ text, className }: { text: string; className?: string }) {
-    const blocks = parseBlocks(text)
+export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
+    const blocks = useMemo(() => parseBlocks(text), [text])
     return (
         <div className={['md', className].filter(Boolean).join(' ')}>
             {blocks.map((block, i) => {
@@ -211,4 +227,4 @@ export function Markdown({ text, className }: { text: string; className?: string
             })}
         </div>
     )
-}
+})

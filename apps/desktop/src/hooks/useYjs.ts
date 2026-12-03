@@ -79,7 +79,7 @@ export function connectSpace(spaceId: string, password?: string): WebrtcProvider
     const key = normalizeRoomId(spaceId)
     let provider = p2pService.getProvider(key)
 
-    if (!provider) {
+    if (!provider || password !== undefined) {
         const doc = getSpaceDocument(key)
         provider = p2pService.connect(key, doc, password) as WebrtcProvider
         console.log(`[P2P] Connected to space ${key} via p2pService`)
@@ -101,7 +101,8 @@ export function disconnectSpace(spaceId: string): void {
 export function destroySpace(spaceId: string): void {
     const key = normalizeRoomId(spaceId)
     // Clean up member sync & encryption synchronously once no consumers remain
-    memberSyncService.cleanup(spaceId)
+    memberSyncService.cleanup(key)
+    encryptionService.markRoomInactive(key)
     disableRoomEncryption(key)
 
     disconnectSpace(key)
@@ -128,16 +129,31 @@ export function destroySpace(spaceId: string): void {
     console.log(`[CRDT] Destroyed all resources for space ${key}`)
 }
 
+/**
+ * Destroy a space's temporary Y.Doc/persistence only when no active hook holds a reference to it
+ * (e.g., cleaning up after a failed join/password check).
+ */
+export function destroySpaceIfUnreferenced(spaceId: string): void {
+    const key = normalizeRoomId(spaceId)
+    if ((refCounts.get(key) || 0) === 0) {
+        destroySpace(key)
+    }
+}
+
 function refSpace(spaceId: string): void {
     const key = normalizeRoomId(spaceId)
-    refCounts.set(key, (refCounts.get(key) || 0) + 1)
+    const next = (refCounts.get(key) || 0) + 1
+    refCounts.set(key, next)
+    if (next === 1) {
+        encryptionService.markRoomActive(key)
+    }
 }
 
 function unrefSpace(spaceId: string): void {
     const key = normalizeRoomId(spaceId)
     const count = refCounts.get(key) || 0
     if (count <= 1) {
-        destroySpace(spaceId)
+        destroySpace(key)
     } else {
         refCounts.set(key, count - 1)
     }
@@ -245,7 +261,7 @@ export function useYDoc(spaceId: string | null) {
                 instance.peerListener = listener
             }
             nextProvider.awareness.on('change', listener)
-            memberSyncService.updateAwareness(spaceId, nextProvider.awareness)
+            memberSyncService.updateAwareness(normalizedSpaceId, nextProvider.awareness)
             updatePeers(nextProvider)
         }
 
@@ -312,13 +328,13 @@ export function useYDoc(spaceId: string | null) {
             if (liveProvider) {
                 const { userId: memberUserId, displayName: memberDisplayName } = useMemberStore.getState()
                 void memberSyncService.initializeSpace(
-                    spaceId,
+                    normalizedSpaceId,
                     ydoc,
                     liveProvider.awareness,
                     memberUserId,
                     memberDisplayName
                 )
-                console.log(`[Members] Initialized P2P sync for space ${spaceId}`)
+                console.log(`[Members] Initialized P2P sync for space ${normalizedSpaceId}`)
             }
 
             const persistence = persistences.get(normalizedSpaceId)
@@ -366,7 +382,7 @@ export function useYDoc(spaceId: string | null) {
             // Ref-count guard: only disables encryption, member sync, and provider
             // when the final subscriber for `spaceId` unmounts.
             if (didRef) {
-                unrefSpace(spaceId)
+                unrefSpace(normalizedSpaceId)
             }
         }
     }, [spaceId])

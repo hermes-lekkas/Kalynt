@@ -50,8 +50,8 @@
     top: 0;
     bottom: 0;
     width: 45%;
-    background: var(--brand-gradient);
-    box-shadow: 0 0 8px var(--violet);
+    background: var(--agent);
+
     animation: agent-wire 1.6s cubic-bezier(0.5, 0, 0.3, 1) infinite;
 }
 
@@ -442,7 +442,11 @@
     align-items: center;
     gap: var(--sp-1);
     min-width: 0;
+    flex-wrap: wrap;
 }
+
+.agent-chat__controls > .model-trigger { min-width: 0; }
+.mode-trigger { flex-shrink: 0; white-space: nowrap; }
 
 .model-trigger__effort {
     color: var(--text-3);

@@ -5,7 +5,7 @@
  * controls, Call Stack, Scopes & Variables tree, Watch expressions,
  * Breakpoints list, and Debug Console REPL.
  */
-import { useMemo, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react'
 import {
     ArrowDownToLine,
     ArrowUpFromLine,
@@ -122,6 +122,11 @@ export function DebugPanel({ folder, activePath, runner: runnerProp, onOpenFile 
     const [replHistory, setReplHistory] = useState<string[]>([])
     const [historyIndex, setHistoryIndex] = useState(-1)
 
+    // Reset expanded variable refs on step/frame/session changes since DAP reuses numeric IDs.
+    useEffect(() => {
+        setExpandedVars(new Set())
+    }, [runner?.selectedFrameId, runner?.isPaused, runner?.isDebugging])
+
     const toggleSection = (key: keyof typeof openSections) => {
         setOpenSections(prev => ({ ...prev, [key]: !prev[key] }))
     }
@@ -214,10 +219,13 @@ export function DebugPanel({ folder, activePath, runner: runnerProp, onOpenFile 
 
     const handleStartSelected = () => {
         if (!runner) return
-        const chosen = runner.selectedDebugConfig
-            ? runner.debugConfigurations.find(c => c.name === runner.selectedDebugConfig)
-            : undefined
-        void runner.startDebug(chosen)
+        if (runner.selectedDebugConfig) {
+            const chosen = runner.debugConfigurations.find(c => c.name === runner.selectedDebugConfig)
+            void runner.startDebug(chosen)
+            return
+        }
+        const auto = activePath ? autoDebugConfig(activePath) : undefined
+        void runner.startDebug(auto)
     }
 
     const selectedLaunchValue = runner?.selectedDebugConfig ?? (activePath ? '__auto__' : runner?.debugConfigurations[0]?.name ?? '')

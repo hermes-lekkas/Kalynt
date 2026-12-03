@@ -41,18 +41,19 @@ async function loadShutdownBundle() {
         outfile: outFile,
         platform: 'node',
         format: 'cjs',
-        external: ['node-pty', 'node-llama-cpp', '@node-llama-cpp/*'],
+        external: ['node-pty', 'node-llama-cpp', '@node-llama-cpp/*', 'fsevents', '*.node'],
         plugins: [{
             name: 'mock-electron-for-shutdown',
             setup(b) {
+                globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
                 b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
                     contents: `
                         export const app = {
                             isPackaged: false,
-                            getAppPath: () => ${JSON.stringify(root)},
-                            getPath: () => ${JSON.stringify(root)},
-                            getVersion: () => '2.1.0',
+                            getAppPath: () => globalThis.__KALYNT_TEST_ROOT,
+                            getPath: () => globalThis.__KALYNT_TEST_ROOT,
+                            getVersion: () => '2.2.0',
                             on: () => {},
                             once: () => {},
                             off: () => {},
@@ -95,9 +96,10 @@ async function loadTaskRunner() {
         plugins: [{
             name: 'mock-electron-tr',
             setup(b) {
+                globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
                 b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
-                    contents: `export const app = { isPackaged: false, getAppPath: () => ${JSON.stringify(root)} };`
+                    contents: 'export const app = { isPackaged: false, getAppPath: () => globalThis.__KALYNT_TEST_ROOT };'
                 }))
             }
         }]

@@ -2,10 +2,11 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Checks a file with its language's own tools. Quick single-file checks
- * (Python, JavaScript, JSON, shell scripts) also run after every agent edit,
- * so a syntax error comes back with the edit result. Project-wide checks
- * (TypeScript, Go, Rust) take longer and run only through get_diagnostics.
- * Nothing here writes to the workspace.
+ * (Python, JavaScript, JSON) also run after every agent edit, so a syntax
+ * error comes back with the edit result. Project-wide checks (TypeScript,
+ * Go, Rust) run only through get_diagnostics (with user approval since they
+ * invoke workspace toolchains). All subprocesses run via argv execFile in the
+ * main process (never a shell).
  */
 
 export interface CheckResult {
@@ -16,17 +17,18 @@ export interface CheckResult {
     output: string
 }
 
+type DiagnosticKind = 'python' | 'node' | 'tsc' | 'cargo' | 'go' | 'rustc'
+
 interface Checker {
     name: string
-    command: string
+    kind: DiagnosticKind
+    file?: string
     cwd: string
-    timeoutMs: number
     /** Reduce raw output to the problems worth showing. */
     filter?: (output: string) => string
 }
 
-const isWindows = () => (window.electronAPI?.platform ?? '').startsWith('win')
-const quote = (p: string) => (isWindows() ? `"${p}"` : `'${p.replace(/'/g, `'\\''`)}'`)
+const isWindows = () => (typeof window !== 'undefined' ? (window.electronAPI?.platform ?? '') : '').startsWith('win')
 const extension = (path: string) => {
     const base = path.split(/[\\/]/).pop() ?? path
     const dot = base.lastIndexOf('.')
@@ -38,6 +40,13 @@ const parentDir = (p: string) => {
 }
 const separator = (p: string) => (p.includes('\\') && !p.includes('/') ? '\\' : '/')
 const MAX_OUTPUT = 6000
+
+const PROJECT_EXTENSIONS = new Set(['ts', 'tsx', 'mts', 'cts', 'go', 'rs'])
+
+/** True when checking this file invokes a workspace build tool (tsc, cargo check, go vet). */
+export function isProjectDiagnostic(path: string): boolean {
+    return PROJECT_EXTENSIONS.has(extension(path))
+}
 
 async function exists(path: string): Promise<boolean> {
     try { return !!(await window.electronAPI?.fs?.stat(path))?.success } catch { return false }
@@ -55,8 +64,6 @@ async function findUp(file: string, workspace: string, name: string): Promise<st
     return null
 }
 
-const PYTHON_COMPILE = 'import sys; compile(open(sys.argv[1], encoding=\'utf-8\').read(), sys.argv[1], \'exec\', dont_inherit=True)'
-
 /** Python's traceback starts inside the checker; the error is from the file's own frame on. */
 function syntaxErrorOnly(output: string): string {
     const lines = output.trim().split('\n')
@@ -69,12 +76,10 @@ function quickChecker(path: string): Checker | null {
     switch (extension(path)) {
         case 'py': {
             const python = isWindows() ? 'python' : 'python3'
-            return { name: `${python} compile`, command: `${python} -c "${PYTHON_COMPILE}" ${quote(path)}`, cwd, timeoutMs: 10_000, filter: syntaxErrorOnly }
+            return { name: `${python} compile`, kind: 'python', file: path, cwd, filter: syntaxErrorOnly }
         }
         case 'js': case 'mjs': case 'cjs':
-            return { name: 'node --check', command: `node --check ${quote(path)}`, cwd, timeoutMs: 10_000 }
-        case 'sh': case 'bash':
-            return isWindows() ? null : { name: 'bash -n', command: `bash -n ${quote(path)}`, cwd, timeoutMs: 10_000 }
+            return { name: 'node --check', kind: 'node', file: path, cwd }
         default:
             return null
     }
@@ -96,17 +101,15 @@ async function projectChecker(path: string, workspace: string): Promise<Checker 
     switch (extension(path)) {
         case 'ts': case 'tsx': case 'mts': case 'cts': {
             const dir = await findUp(path, workspace, 'tsconfig.json')
-            // The project's own compiler, never one npx would download.
             const root = dir && await findUp(`${dir}${separator(dir)}x`, workspace, 'node_modules/typescript/bin/tsc')
             if (!dir || !root) return null
-            const tsc = quote(`${root}/node_modules/typescript/bin/tsc`)
-            return { name: 'tsc', command: `node ${tsc} --noEmit --pretty false -p .`, cwd: dir, timeoutMs: 180_000, filter: focusOn(path, /error TS\d+/) }
+            return { name: 'tsc', kind: 'tsc', file: path, cwd: dir, filter: focusOn(path, /error TS\d+/) }
         }
         case 'go':
-            return (await findUp(path, workspace, 'go.mod')) ? { name: 'go vet', command: 'go vet .', cwd: parentDir(path), timeoutMs: 180_000 } : null
+            return (await findUp(path, workspace, 'go.mod')) ? { name: 'go vet', kind: 'go', file: path, cwd: parentDir(path) } : null
         case 'rs': {
             const dir = await findUp(path, workspace, 'Cargo.toml')
-            return dir ? { name: 'cargo check', command: 'cargo check --quiet --message-format short', cwd: dir, timeoutMs: 300_000, filter: focusOn(path, /(?:error|warning)(?:\[\w+\])?:/) } : null
+            return dir ? { name: 'cargo check', kind: 'cargo', file: path, cwd: dir, filter: focusOn(path, /(?:error|warning)(?:\[\w+\])?:/) } : null
         }
         default:
             return quickChecker(path)
@@ -137,22 +140,15 @@ async function checkJson(path: string): Promise<CheckResult | null> {
 
 async function run(checker: Checker, signal?: AbortSignal): Promise<CheckResult | null> {
     if (signal?.aborted) return null
-    const agent = window.electronAPI?.agent
-    if (!agent) return null
-    const id = `check-${crypto.randomUUID()}`
-    const onAbort = () => { void agent.execKill(id) }
-    signal?.addEventListener('abort', onAbort, { once: true })
-    try {
-        const result = await agent.exec({ id, command: checker.command, cwd: checker.cwd, timeoutMs: checker.timeoutMs })
-        if (signal?.aborted || !result.ok || result.timedOut) return null
-        // The checker isn't installed: say nothing rather than report a fake problem.
-        if (result.exitCode === 127 || result.exitCode === 9009 || /command not found|is not recognized|could not determine executable/i.test(result.output)) return null
-        if (result.exitCode === 0) return { ok: true, checker: checker.name, output: '' }
-        const output = (checker.filter ? checker.filter(result.output) : result.output).trim().slice(0, MAX_OUTPUT)
-        return { ok: false, checker: checker.name, output: output || `${checker.name} exited with code ${result.exitCode}.` }
-    } finally {
-        signal?.removeEventListener('abort', onAbort)
-    }
+    const runCheck = window.electronAPI?.agent?.runDiagnosticsCheck
+    if (!runCheck) return null
+    const result = await runCheck({ kind: checker.kind, file: checker.file, cwd: checker.cwd })
+    if (signal?.aborted || !result?.ok) return null
+    // The checker isn't installed: say nothing rather than report a fake problem.
+    if (result.exitCode === 127 || result.exitCode === 9009 || /command not found|is not recognized|could not determine executable/i.test(result.output)) return null
+    if (result.exitCode === 0) return { ok: true, checker: checker.name, output: '' }
+    const output = (checker.filter ? checker.filter(result.output) : result.output).trim().slice(0, MAX_OUTPUT)
+    return { ok: false, checker: checker.name, output: output || `${checker.name} exited with code ${result.exitCode}.` }
 }
 
 /** The fast check run after edits. Null when there's no quick checker for the file type. */

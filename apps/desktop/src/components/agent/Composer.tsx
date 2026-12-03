@@ -6,7 +6,7 @@
  * File mentions read as "@name" while typing and expand to their full link
  * when the message is sent.
  */
-import { forwardRef, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { ArrowUp, AtSign, FileText, Square, User, X } from 'lucide-react'
 
 export interface MentionOption {
@@ -56,19 +56,26 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
     const tokenFor = (option: MentionOption): string => {
         if (option.kind !== 'file') return option.insert
+        const safeInsert = option.insert.replace(/\(local:\/\/(.+)\)$/, (_m, p: string) =>
+            `(local://${p.replace(/\(/g, '%28').replace(/\)/g, '%29')})`)
         const candidates = [`@${option.label}`, option.detail?.includes('/') ? `@${option.detail}` : null].filter(Boolean) as string[]
-        let token = candidates.find(t => !links.current.has(t) || links.current.get(t) === option.insert)
+        let token = candidates.find(t => !links.current.has(t) || links.current.get(t) === safeInsert)
         for (let n = 2; !token; n++) {
             const t = `@${option.label}~${n}`
-            if (!links.current.has(t) || links.current.get(t) === option.insert) token = t
+            if (!links.current.has(t) || links.current.get(t) === safeInsert) token = t
         }
-        links.current.set(token, option.insert)
+        links.current.set(token, safeInsert)
         return token
     }
 
     const expand = (text: string) => [...links.current.entries()]
         .sort((a, b) => b[0].length - a[0].length)
-        .reduce((out, [token, link]) => out.replace(new RegExp(`${escapeRe(token)}(?=$|[\\s,;:!?)]|\\.(?:\\s|$))`, 'g'), () => link), text)
+        .reduce((out, [token, link]) => out.replace(new RegExp(`${escapeRe(token)}(?=$|[\\s,;:!?)"'\`]|\\.(?:\\s|$))`, 'g'), () => link), text)
+
+    // Clear stale mention map when the draft is emptied or context changes.
+    useEffect(() => {
+        if (!value) links.current.clear()
+    }, [value])
 
     const submit = () => {
         if (busy || disabled || !value.trim()) return

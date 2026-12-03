@@ -169,12 +169,16 @@ export default function CodeEditor({
     }, [])
 
     useEffect(() => () => {
+        const unmountingEditor = editorRef.current
         disposeListeners()
         decorations.current?.clear()
         debugDecorations.current?.clear()
         decorations.current = null
         debugDecorations.current = null
         editorRef.current = null
+        if (unmountingEditor) {
+            window.dispatchEvent(new CustomEvent('kalynt-editor-unmount', { detail: { editor: unmountingEditor } }))
+        }
     }, [disposeListeners])
 
     const handleMount: OnMount = (ed) => {
@@ -203,13 +207,14 @@ export default function CodeEditor({
             ed.onDidChangeCursorSelection(() => {
                 if (ed.hasTextFocus()) reportModelStatus(ed)
             }),
-            // Switching tabs swaps the model; sync indentation and report the new file's cursor right away.
+            // Switching tabs swaps the model; sync indentation, pane editor ref, and report the new file's cursor right away.
             ed.onDidChangeModel(() => {
                 const nextModel = ed.getModel()
                 if (nextModel) {
                     const { tabSize: ts, insertSpaces: ins } = useLayoutStore.getState()
                     nextModel.updateOptions({ tabSize: ts, insertSpaces: ins })
                 }
+                handlers.current.onActivate(ed)
                 if (isFocusedRef.current) reportModelStatus(ed)
             }),
             ed.onMouseDown(e => {
@@ -221,6 +226,17 @@ export default function CodeEditor({
 
         setEditorReady(true)
     }
+
+    // Re-report cursor/EOL/language status when focus moves from another split pane into this one.
+    const prevFocusedRef = useRef(isFocused)
+    useEffect(() => {
+        const becameFocused = isFocused && !prevFocusedRef.current
+        prevFocusedRef.current = isFocused
+        if (becameFocused && editorReady && editorRef.current) {
+            handlers.current.onActivate(editorRef.current)
+            reportModelStatus(editorRef.current)
+        }
+    }, [isFocused, editorReady, reportModelStatus])
 
     // Keep active model indentation options synced when user changes tabSize / insertSpaces.
     useEffect(() => {
@@ -280,9 +296,11 @@ export default function CodeEditor({
         if (!editorReady || !ed || !reveal || !samePath(reveal.path, file.path)) return
         const frame = requestAnimationFrame(() => {
             if (editorRef.current !== ed || !ed.getModel()) return
-            const col = Math.max(1, reveal.column ?? 1)
-            ed.revealLineInCenter(reveal.line)
-            ed.setPosition({ lineNumber: reveal.line, column: col })
+            if (reveal.line !== undefined) {
+                const column = Math.max(1, reveal.column ?? 1)
+                ed.revealLineInCenter(reveal.line)
+                ed.setPosition({ lineNumber: reveal.line, column })
+            }
             ed.focus()
             onRevealed()
         })
@@ -387,7 +405,7 @@ export default function CodeEditor({
             path={modelUri(file.path)}
             language={file.language}
             value={file.content}
-            theme={resolvedTheme === 'light' ? EDITOR_THEMES.light : EDITOR_THEMES.dark}
+            theme={EDITOR_THEMES[resolvedTheme]}
             options={options}
             keepCurrentModel
             onMount={handleMount}

@@ -122,8 +122,19 @@ class CachedGPUDetector {
     private static isNvidia: boolean = false
     private static linuxDrmCard: string | null = null
     private static hasChecked: boolean = false
+    private static initPromise: Promise<void> | null = null
+    private static statsInFlight: boolean = false
 
-    static async init() {
+    static init(): Promise<void> {
+        if (this.hasChecked) return Promise.resolve()
+        if (this.initPromise) return this.initPromise
+        this.initPromise = this.runInit().finally(() => {
+            this.initPromise = null
+        })
+        return this.initPromise
+    }
+
+    private static async runInit(): Promise<void> {
         if (this.hasChecked) return
 
         try {
@@ -255,7 +266,8 @@ class CachedGPUDetector {
 
     static async getStats(): Promise<{ usage: number | null; vramUsed: number | null; iusage: number | null; ivramUsed: number | null }> {
         const now = Date.now()
-        if (now - this.lastCheck < 2000) { // Only check every 2 seconds
+        const intervalMs = process.platform === 'win32' && !this.isNvidia ? 5000 : 2000
+        if (this.statsInFlight || now - this.lastCheck < intervalMs) {
             return {
                 usage: this.lastUsage,
                 vramUsed: this.lastVramUsed,
@@ -263,6 +275,8 @@ class CachedGPUDetector {
                 ivramUsed: this.lastIvramUsed
             }
         }
+        this.statsInFlight = true
+        this.lastCheck = now
 
         try {
             if (this.isNvidia) {
@@ -273,25 +287,20 @@ class CachedGPUDetector {
                     this.lastVramUsed = Number.isFinite(used) ? used : null
                 }
             } else if (process.platform === 'win32') {
-                // Real-time GPU Usage via Performance Counters (Intel/AMD)
-                const usageCmd = 'powershell -Command "(Get-Counter \'\\GPU Engine(*engtype_3D)\\Utilization Percentage\' -ErrorAction SilentlyContinue).CounterSamples | Select-Object -ExpandProperty CookedValue | Measure-Object -Sum | Select-Object -ExpandProperty Sum"'
-                const usageOutput = await this.execCommand(usageCmd)
-                if (usageOutput) {
-                    const parsed = parseFloat(usageOutput)
-                    this.lastUsage = Number.isFinite(parsed) ? Math.min(100, Math.max(0, Math.round(parsed))) : null
-                } else {
-                    this.lastUsage = null
-                }
-
-                const memCmd = 'powershell -Command "$s = (Get-Counter \'\\GPU Adapter Memory(*)\\Shared Usage\' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum; $d = (Get-Counter \'\\GPU Adapter Memory(*)\\Dedicated Usage\' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum; ($s.Sum + $d.Sum) / 1024 / 1024"'
-                const memOutput = await this.execCommand(memCmd)
-                if (memOutput) {
-                    const parsedMB = parseFloat(memOutput)
+                const combinedCmd = 'powershell -NoProfile -Command "$u = ((Get-Counter \'\\GPU Engine(*engtype_3D)\\Utilization Percentage\' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum).Sum; $s = ((Get-Counter \'\\GPU Adapter Memory(*)\\Shared Usage\' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum).Sum; $d = ((Get-Counter \'\\GPU Adapter Memory(*)\\Dedicated Usage\' -ErrorAction SilentlyContinue).CounterSamples | Measure-Object -Property CookedValue -Sum).Sum; Write-Output ([string]$u + \',\' + [string](($s + $d) / 1048576))"'
+                const output = await this.execCommand(combinedCmd, 3000)
+                if (output) {
+                    const [uStr, mStr] = output.split(',')
+                    const parsedU = parseFloat(uStr)
+                    const parsedMB = parseFloat(mStr)
+                    this.lastUsage = Number.isFinite(parsedU) ? Math.min(100, Math.max(0, Math.round(parsedU))) : null
                     if (Number.isFinite(parsedMB)) {
                         this.lastIvramUsed = Math.round(parsedMB)
                         this.lastVramUsed = this.lastIvramUsed
                         this.lastIUsage = this.lastUsage
                     }
+                } else {
+                    this.lastUsage = null
                 }
             } else if (process.platform === 'linux' && this.linuxDrmCard) {
                 // Read real sysfs GPU utilization and VRAM usage when exposed by AMDGPU driver.
@@ -320,9 +329,11 @@ class CachedGPUDetector {
             }
         } catch (_e) {
             // Silence errors during periodic checks
+        } finally {
+            this.lastCheck = Date.now()
+            this.statsInFlight = false
         }
 
-        this.lastCheck = now
         return {
             usage: this.lastUsage,
             vramUsed: this.lastVramUsed,
@@ -350,9 +361,9 @@ class CachedGPUDetector {
         }
     }
 
-    private static execCommand(cmd: string): Promise<string> {
+    private static execCommand(cmd: string, timeoutMs = 2500): Promise<string> {
         return new Promise((resolve) => {
-            exec(cmd, { timeout: 1000 }, (error, stdout) => {
+            exec(cmd, { timeout: timeoutMs }, (error, stdout) => {
                 if (error) resolve('')
                 else resolve(stdout.trim())
             })
@@ -360,8 +371,7 @@ class CachedGPUDetector {
     }
 }
 
-// Start async init
-CachedGPUDetector.init()
+// GPU init runs lazily when hardware info/stats are requested.
 
 // CPU tracking for usage calculation
 let previousCpuInfo: os.CpuInfo[] | null = null

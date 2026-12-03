@@ -26,10 +26,11 @@ async function loadTs(relPath) {
         plugins: [{
             name: 'mock-electron',
             setup(b) {
+                globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
                 b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
                     contents: `
-                        export const app = { isPackaged: false, getAppPath: () => ${JSON.stringify(root)}, getPath: () => ${JSON.stringify(root)} };
+                        export const app = { isPackaged: false, getAppPath: () => globalThis.__KALYNT_TEST_ROOT, getPath: () => globalThis.__KALYNT_TEST_ROOT };
                         export const shell = { openExternal: async () => {} };
                     `
                 }))
@@ -234,4 +235,40 @@ test('QA-32: C# execution uses dotnet run --file on .NET 10+, supports .csproj, 
     assert.ok(dotnetEntry)
     assert.match(dotnetEntry.description, /\.NET 10\+/)
     assert.match(dotnetEntry.description, /dotnet-script/)
+})
+
+test('TypeScript execution prefers native Node type stripping (>=22.6) before npx fallback', async () => {
+    const { planRun, parseNodeVersion } = await loadTs('./languages.ts')
+
+    assert.deepEqual(parseNodeVersion('v24.15.0'), { major: 24, minor: 15 })
+    assert.deepEqual(parseNodeVersion('22.18.0'), { major: 22, minor: 18 })
+    assert.equal(parseNodeVersion('not-a-version'), null)
+
+    const buildDir = path.join(root, 'ts-build')
+    const script = path.join(root, 'sample.ts')
+
+    // 1. Node 24.x runs TypeScript directly without flags or network npx
+    const plan24 = await planRun('typescript', script, buildDir, null, 'ts1', {
+        findBinary: async (name) => (name === 'node' ? '/usr/bin/node' : null),
+        detectNodeVersion: async () => '24.15.0'
+    })
+    assert.equal(plan24.run.command, '/usr/bin/node')
+    assert.deepEqual(plan24.run.args, [script])
+
+    // 2. Node 22.12 uses --experimental-strip-types
+    const plan22 = await planRun('typescript', script, buildDir, null, 'ts2', {
+        findBinary: async (name) => (name === 'node' ? '/usr/bin/node' : null),
+        detectNodeVersion: async () => '22.12.0'
+    })
+    assert.equal(plan22.run.command, '/usr/bin/node')
+    assert.deepEqual(plan22.run.args, ['--experimental-strip-types', script])
+
+    // 3. Older Node (<22.6) falls back to npx tsx (wrapped via cmd.exe on Windows)
+    const plan20 = await planRun('typescript', script, buildDir, null, 'ts3', {
+        findBinary: async (name) => (name === 'node' ? '/usr/bin/node' : null),
+        detectNodeVersion: async () => '20.19.0'
+    })
+    const cmdLine20 = [plan20.run.command, ...plan20.run.args].join(' ')
+    assert.match(cmdLine20, /npx/i)
+    assert.match(cmdLine20, /tsx/)
 })

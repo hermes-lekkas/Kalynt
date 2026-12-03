@@ -45,6 +45,7 @@ export default function HistoryView({ space }: { space: Space }) {
     const addNotification = useNotificationStore(s => s.addNotification)
     const [commits, setCommits] = useState<Commit[] | null>(null)
     const [branch, setBranch] = useState('')
+    const [repoRoot, setRepoRoot] = useState<string | null>(null)
     const [error, setError] = useState<string | null>(null)
     const [query, setQuery] = useState('')
     const [author, setAuthor] = useState('')
@@ -66,7 +67,10 @@ export default function HistoryView({ space }: { space: Space }) {
             setError(log?.error?.includes('Not a git repository') ? 'not-a-repo' : log?.error || 'The history could not be read.')
             return
         }
-        if (status?.success) setBranch(status.status.current || '')
+        if (status?.success) {
+            setBranch(status.status.current || '')
+            setRepoRoot(typeof status.repoRoot === 'string' && status.repoRoot ? status.repoRoot : folder)
+        }
         setCommits((log.log?.all ?? []).map((c: { hash: string; date: string; message: string; body?: string; author_name: string; author_email?: string }) => ({
             hash: c.hash, date: c.date, message: c.message, body: c.body, author: c.author_name, email: c.author_email
         })))
@@ -75,8 +79,14 @@ export default function HistoryView({ space }: { space: Space }) {
     useEffect(() => {
         generation.current++
         setCommits(null)
+        setBranch('')
+        setRepoRoot(null)
+        setError(null)
+        setQuery('')
+        setAuthor('')
         setOpen(null)
         setFilesByHash({})
+        setDiffTarget(null)
         if (folder) void load()
         return () => { generation.current++ }
     }, [folder, load])
@@ -148,9 +158,17 @@ export default function HistoryView({ space }: { space: Space }) {
         <div className="page">
             <header className="page__header">
                 <div className="page__titles">
-                    <h1 className="page__title">History</h1>
+                    <h1 className="page__title">Commit history</h1>
                     <p className="page__subtitle">
-                        {folder ? <>Commits in <span title={folder}>{folderName(folder)}</span>{branch && <> on <GitBranch size={12} className="history__inline-icon" aria-hidden /> <span className="mono">{branch}</span></>}. Commit from Source control in the code view.</> : 'Open a folder in the code view to see its history.'}
+                        {folder ? (
+                            <>
+                                Commits in <span title={repoRoot || folder}>{folderName(repoRoot || folder)}</span>
+                                {repoRoot && repoRoot.replace(/[\\/]+$/, '').toLowerCase() !== folder.replace(/[\\/]+$/, '').toLowerCase() && (
+                                    <> (parent repository)</>
+                                )}
+                                {branch && <> on <GitBranch size={12} className="history__inline-icon" aria-hidden /> <span className="mono">{branch}</span></>}. Commit from Source control in the code view.
+                            </>
+                        ) : 'Open a folder in the code view to see its history.'}
                     </p>
                 </div>
                 <div className="page__actions">

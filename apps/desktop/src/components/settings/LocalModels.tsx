@@ -12,7 +12,7 @@ import { Badge, Button, IconButton, ProgressBar, confirmAction } from '../ui'
 
 /** The catalogue of models that run on this machine, with their download and load state. */
 export function LocalModels() {
-    const { downloadedModels, activeDownloads, loadedModelId, isLoading, loadError } = useModelStore()
+    const { downloadedModels, activeDownloads, loadedModelId, draftModelId, loadingModelId, isLoading, loadError } = useModelStore()
     const addNotification = useNotificationStore(s => s.addNotification)
     const [memory, setMemory] = useState<number | null>(null)
     const [failedModel, setFailedModel] = useState<string | null>(null)
@@ -46,6 +46,9 @@ export function LocalModels() {
         const ok = await confirmAction({ title: `Delete ${name}?`, message: 'The model file is removed from disk. You can download it again later.', confirmLabel: 'Delete model', danger: true })
         if (!ok) return
         if (loadedModelId === id) await offlineLLMService.unloadModel()
+        if (draftModelId === id || useModelStore.getState().draftModelId === id) {
+            await offlineLLMService.unloadDraftModel()
+        }
         if (await deleteModel(id)) addNotification(`Deleted ${name}`, 'info')
         else addNotification(`Couldn't delete ${name}`, 'error')
     }
@@ -99,7 +102,7 @@ export function LocalModels() {
                                 <>
                                     {loaded
                                         ? <Button size="sm" onClick={() => offlineLLMService.unloadModel()}>Unload</Button>
-                                        : <Button size="sm" variant="primary" loading={isLoading} onClick={() => load(model.id)}>Load</Button>}
+                                        : <Button size="sm" variant="primary" loading={isLoading && loadingModelId === model.id} disabled={isLoading && loadingModelId !== model.id} onClick={() => load(model.id)}>Load</Button>}
                                     <IconButton size="sm" tone="danger" label={`Delete ${model.name}`} icon={<Trash2 size={13} />} onClick={() => remove(model.id, model.name)} />
                                 </>
                             ) : (

@@ -53,15 +53,25 @@ function toMessages(request: ChatRequest): ChatMessage[] {
 
 /** Keeps the system prompt and as many recent messages as fit the model's context. */
 function fitContext(messages: ChatMessage[], contextTokens: number, reserve: number): ChatMessage[] {
-    const budget = Math.max(1024, contextTokens - reserve) * 3.5
-    const [system, ...rest] = messages
+    const budget = Math.floor(Math.max(1024, contextTokens - reserve) * 3.5)
+    const [rawSystem, ...rest] = messages
+    const minUserBudget = Math.min(1024, Math.floor(budget * 0.3))
+    const maxSystemChars = Math.max(256, budget - minUserBudget)
+    const system: ChatMessage = rawSystem.content.length > maxSystemChars
+        ? { ...rawSystem, content: rawSystem.content.slice(0, maxSystemChars) }
+        : rawSystem
     let used = system.content.length
     const kept: ChatMessage[] = []
     for (let i = rest.length - 1; i >= 0; i--) {
+        const avail = Math.floor(budget - used)
+        if (avail <= 0) break
         const size = rest[i].content.length
         if (used + size > budget && kept.length > 0) break
-        kept.unshift(size > budget - used ? { ...rest[i], content: '…' + rest[i].content.slice(-(budget - used)) } : rest[i])
-        used += size
+        const clipped = size > avail
+            ? { ...rest[i], content: '…' + rest[i].content.slice(-avail) }
+            : rest[i]
+        kept.unshift(clipped)
+        used += clipped.content.length
     }
     while (kept.length && kept[0].role !== 'user') kept.shift()
     return [system, ...kept]
@@ -129,6 +139,7 @@ export async function localChat(request: ChatRequest, onEvent: (event: StreamEve
         const toolStart = display.search(/```tool|<tool_call>/)
         // Hold back the last few characters: they may be the start of a tool block.
         display = toolStart >= 0 ? display.slice(0, toolStart) : display.slice(0, Math.max(0, display.length - 11))
+        display = display.trimStart()
         if (display.length > shown) { onEvent({ type: 'text', delta: display.slice(shown) }); shown = display.length }
     }
     const abort = () => { void offlineLLMService.cancelGeneration() }

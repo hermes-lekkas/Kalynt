@@ -3,7 +3,7 @@
  */
 import * as fs from 'fs'
 import * as path from 'path'
-import { nativeHelperService } from '../native-helper-service'
+import { rustCoreService } from '../rustCoreService'
 
 class LRUCache<K, V> {
     private map = new Map<K, V>()
@@ -39,76 +39,73 @@ class LRUCache<K, V> {
  * Bridges to native helpers for high-performance I/O tasks.
  */
 export class IOAccelerator {
-    private isNativeSupported: boolean = false
     private indexCache = new LRUCache<string, string[]>(50) // Cache for 50 directory scans
     private fileMetadataCache = new LRUCache<string, fs.Stats>(500) // 500 file stats max
 
-    constructor() {
-        this.isNativeSupported = nativeHelperService.isAvailable()
-    }
-
     /**
      * Rapidly scans a directory and its subdirectories.
-     * Uses native helper if available, otherwise falls back to an optimized recursive scan.
+     * Uses Rust native core if available, otherwise falls back to a bounded recursive scan.
      */
     public async scanDirectory(dirPath: string): Promise<string[]> {
-        if (this.isNativeSupported) {
+        if (rustCoreService.isAvailable()) {
             try {
-                const result = await nativeHelperService.request('fs:scan', { path: dirPath })
-                if (result && Array.isArray(result)) {
-                    this.indexCache.set(dirPath, result)
-                    return result
+                const res = await rustCoreService.glob({ root: dirPath, pattern: '*', limit: 20_000 })
+                if (res) {
+                    const abs = res.files.map(f => path.isAbsolute(f) ? f : path.join(dirPath, f))
+                    this.indexCache.set(dirPath, abs)
+                    return abs
                 }
-            } catch (_e) {
-                console.warn('[IOAccelerator] Native scan failed, falling back:', _e)
+            } catch (e) {
+                console.warn('[IOAccelerator] Rust scan failed, falling back:', e)
             }
         }
 
-        // Optimized Node.js fallback
+        // Bounded Node.js fallback
         const files: string[] = []
-        await this.recursiveReaddir(dirPath, files)
+        await this.recursiveReaddir(dirPath, files, 0)
         this.indexCache.set(dirPath, files)
         return files
     }
 
-    private async recursiveReaddir(dirPath: string, fileList: string[]) {
-        const entries = await fs.promises.readdir(dirPath, { withFileTypes: true })
+    private async recursiveReaddir(dirPath: string, fileList: string[], depth: number) {
+        if (depth > 20 || fileList.length >= 20_000) return
+        let entries: fs.Dirent[]
+        try {
+            entries = await fs.promises.readdir(dirPath, { withFileTypes: true })
+        } catch {
+            return
+        }
 
         for (const entry of entries) {
+            if (fileList.length >= 20_000) return
             const fullPath = path.join(dirPath, entry.name)
 
-            // Skip common ignored directories to save time
             if (entry.isDirectory()) {
-                if (['node_modules', '.git', '.next', 'dist', 'build', 'release'].includes(entry.name)) continue
-                await this.recursiveReaddir(fullPath, fileList)
-            } else {
+                if (['node_modules', '.git', '.next', 'dist', 'build', 'release', 'target', '__pycache__'].includes(entry.name)) continue
+                await this.recursiveReaddir(fullPath, fileList, depth + 1)
+            } else if (entry.isFile()) {
                 fileList.push(fullPath)
             }
         }
     }
 
     /**
-     * Efficiently searches for a pattern in the workspace.
-     * Wraps ripgrep via native helper or optimized shell command.
+     * Efficiently searches for a pattern in the workspace via Rust native core.
      */
     public async searchFiles(pattern: string, rootDir: string): Promise<any[]> {
-        if (this.isNativeSupported) {
-            return nativeHelperService.request('fs:search', { pattern, path: rootDir })
+        if (rustCoreService.isAvailable()) {
+            const res = await rustCoreService.search({ root: rootDir, pattern, maxResults: 500 })
+            if (res) return res.matches
         }
-
-        // Implementation for ripgrep search would go here if we were to bundle it
-        // For now, we return empty or use a slower JS-based search
         return []
     }
 
     /**
-     * Pre-warms the file metadata cache for a given directory.
-     * This makes subsequent 'stat' calls much faster.
+     * Pre-warms the file metadata cache for a given directory (bounded to cache capacity).
      */
     public async prewarmCache(dirPath: string) {
-        const files = this.indexCache.get(dirPath) || await this.scanDirectory(dirPath)
+        const files = (this.indexCache.get(dirPath) || await this.scanDirectory(dirPath)).slice(0, 500)
 
-        // Process in batches to avoid overwhelming the loop
         const batchSize = 100
         for (let i = 0; i < files.length; i += batchSize) {
             const batch = files.slice(i, i + batchSize)
@@ -116,8 +113,8 @@ export class IOAccelerator {
                 try {
                     const stats = await fs.promises.stat(file)
                     this.fileMetadataCache.set(file, stats)
-                } catch (_e) {
-                    // Ignore errors for missing files
+                } catch {
+                    // Ignore errors for missing/unreadable files
                 }
             }))
         }
@@ -125,24 +122,8 @@ export class IOAccelerator {
         console.log(`[IOAccelerator] Pre-warmed cache for ${files.length} files in ${dirPath}`)
     }
 
-    /**
-     * Optimized file watcher setup.
-     * On macOS, this uses FSEvents via the native helper.
-     */
-    public setupWatcher(dirPath: string, callback: (event: string, path: string) => void) {
-        if (process.platform === 'darwin' && this.isNativeSupported) {
-            nativeHelperService.on('fs:watch-event', (data: any) => {
-                if (data.root === dirPath) {
-                    callback(data.event, data.path)
-                }
-            })
-
-            nativeHelperService.request('fs:watch', { path: dirPath })
-                .catch(_e => console.error('[IOAccelerator] Failed to setup native watcher:', _e))
-        } else {
-            // Fallback to Chokidar (which should be handled by the FileSystemHandler)
-            console.log('[IOAccelerator] Native watcher not available for this platform.')
-        }
+    public setupWatcher(_dirPath: string, _callback: (event: string, path: string) => void) {
+        // File watching is handled centrally by file-system.ts (FSEvents/Chokidar).
     }
 
     public clearCache() {

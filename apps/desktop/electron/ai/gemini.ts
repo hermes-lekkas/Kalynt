@@ -5,6 +5,7 @@
  * The model's parts are sent back exactly as received, so thought signatures
  * (attached to function-call and text parts) stay with their turn.
  */
+import crypto from 'node:crypto'
 import type { AssistantItem, ChatRequest, ChatResult, ConversationItem, Effort, StreamEvent } from '../../src/types/aiProtocol'
 import { postJson, ProviderError, readSse, TruncatedStreamError } from './http'
 
@@ -73,11 +74,13 @@ function maxOutputCap(model: string): number {
     return 64000
 }
 
-/** Thinking levels exist on Gemini 3.x; other thinking models think dynamically. */
-function thinkingConfig(model: string, effort?: Effort): Record<string, unknown> | undefined {
-    if (!supportsThinking(model)) return undefined
+/** Thinking levels exist on Gemini 3.x and 4.x; other thinking models think dynamically. */
+function thinkingConfig(model: string, effort?: Effort, disableThinking = false): Record<string, unknown> | undefined {
+    if (disableThinking || !supportsThinking(model)) return undefined
     const config: Record<string, unknown> = { includeThoughts: true }
-    if (effort && /^gemini-3\./.test(model)) config.thinkingLevel = effort === 'low' ? 'low' : effort === 'medium' ? 'medium' : 'high'
+    if (effort && /^gemini-(?:3\.|4(?:[.-]|$))/i.test(model)) {
+        config.thinkingLevel = effort === 'low' ? 'low' : effort === 'medium' ? 'medium' : 'high'
+    }
     return config
 }
 
@@ -93,12 +96,13 @@ export interface GeminiOptions {
 export async function streamGemini(request: ChatRequest, options: GeminiOptions): Promise<ChatResult> {
     const cap = maxOutputCap(request.model)
     const maxOutputTokens = Math.min(request.maxTokens ?? cap, cap)
-    const thinking = thinkingConfig(request.model, request.effort)
+    const thinking = thinkingConfig(request.model, request.effort, request.disableThinking === true)
     const body = {
         systemInstruction: { parts: [{ text: request.system }] },
         contents: toContents(request.items),
         generationConfig: {
             maxOutputTokens,
+            ...(request.disableThinking && request.temperature !== undefined ? { temperature: request.temperature } : {}),
             ...(thinking ? { thinkingConfig: thinking } : {})
         },
         ...(request.tools?.length ? {
@@ -109,6 +113,7 @@ export async function streamGemini(request: ChatRequest, options: GeminiOptions)
     const url = `${options.baseUrl}/models/${encodeURIComponent(request.model)}:streamGenerateContent?alt=sse`
     const response = await postJson(url, body, { 'x-goog-api-key': options.apiKey }, options.signal)
 
+    const turnId = crypto.randomUUID().slice(0, 8)
     const parts: Part[] = []
     let finish = null as string | null
     let blocked = null as string | null
@@ -129,7 +134,7 @@ export async function streamGemini(request: ChatRequest, options: GeminiOptions)
         for (const part of parts) {
             if (part.functionCall) {
                 callIndex++
-                toolCalls.push({ id: part.functionCall.id || `gemini-call-${callIndex}`, name: part.functionCall.name, arguments: part.functionCall.args ?? {} })
+                toolCalls.push({ id: part.functionCall.id || `gemini-${turnId}-${callIndex}`, name: part.functionCall.name, arguments: part.functionCall.args ?? {} })
             } else if (part.text) {
                 if (part.thought) reasoning += part.text
                 else text += part.text
@@ -163,7 +168,8 @@ export async function streamGemini(request: ChatRequest, options: GeminiOptions)
             if (!candidate) return
             for (const part of (candidate.content?.parts ?? []) as Part[]) {
                 if (part.functionCall) {
-                    const id = part.functionCall.id || `gemini-call-${parts.filter(p => p.functionCall).length + 1}`
+                    const callIndex = parts.filter(p => p.functionCall).length + 1
+                    const id = part.functionCall.id || `gemini-${turnId}-${callIndex}`
                     emit({ type: 'tool-call-start', id, name: part.functionCall.name })
                     emit({ type: 'tool-call-delta', id, delta: JSON.stringify(part.functionCall.args ?? {}) })
                 } else if (typeof part.text === 'string' && part.text) {

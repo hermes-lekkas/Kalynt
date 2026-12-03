@@ -79,11 +79,18 @@ export interface AnthropicOptions {
     emit: (event: StreamEvent) => void
 }
 
+const retryDelay = (ms: number, signal: AbortSignal) => new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(resolve, ms)
+    signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('Aborted')) }, { once: true })
+})
+
 export async function streamAnthropic(request: ChatRequest, options: AnthropicOptions): Promise<ChatResult> {
     // Outer chatWithRetry already handles transient pre-stream retries.
     const client = new Anthropic({ apiKey: options.apiKey, baseURL: options.baseURL, maxRetries: 0 })
     const fallback = FALLBACK_MODELS.test(request.model)
-    const betas = [BETAS.binding, ...(fallback ? [BETAS.fallback] : [])]
+    const disableThinking = request.disableThinking === true
+    const disableCache = request.disableCache === true
+    const betas = [...(disableThinking ? [] : [BETAS.binding]), ...(fallback ? [BETAS.fallback] : [])]
 
     const params: Anthropic.Beta.MessageCreateParamsStreaming = {
         model: request.model,
@@ -91,11 +98,13 @@ export async function streamAnthropic(request: ChatRequest, options: AnthropicOp
         system: request.system,
         messages: toMessages(request.items),
         // Caches the conversation prefix; agent loops resend it on every step.
-        cache_control: { type: 'ephemeral' },
-        thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
-        betas,
+        ...(disableCache ? {} : { cache_control: { type: 'ephemeral' } }),
+        ...(disableThinking
+            ? (request.temperature !== undefined ? { temperature: request.temperature } : {})
+            : { thinking: { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } } }),
+        ...(betas.length ? { betas } : {}),
         stream: true,
-        ...(request.effort ? { output_config: { effort: request.effort } } : {}),
+        ...(!disableThinking && request.effort ? { output_config: { effort: request.effort } } : {}),
         ...(fallback ? { fallbacks: 'default' } : {}),
         ...(request.tools?.length ? {
             tools: request.tools.map(tool => ({
@@ -146,6 +155,7 @@ export async function streamAnthropic(request: ChatRequest, options: AnthropicOp
             }
             if (emitted || attempt >= 2) throw error
             console.warn('[AI] Claude stream failed before emitting content; re-issuing the turn')
+            await retryDelay(500 * 2 ** attempt, options.signal)
         }
     }
 }

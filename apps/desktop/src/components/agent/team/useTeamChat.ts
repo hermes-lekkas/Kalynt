@@ -6,6 +6,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../../stores/appStore'
+import { useMemberStore } from '../../../stores/memberStore'
 import { useNotificationStore } from '../../../stores/notificationStore'
 import { useYDoc, useYArray, useAwareness, getSpaceDocument } from '../../../hooks/useYjs'
 import { usePermissions } from '../../../hooks/usePermissions'
@@ -23,16 +24,6 @@ import {
     setVolatileRoomPassword
 } from '../../../services/roomPasswordStore'
 import type { ChatMessage } from '../../../types/chat'
-
-const USER_ID_KEY = 'unified-user-id'
-
-function localUserId(): string {
-    const saved = localStorage.getItem(USER_ID_KEY)
-    if (saved) return saved
-    const id = crypto.randomUUID()
-    localStorage.setItem(USER_ID_KEY, id)
-    return id
-}
 
 interface DecryptedMessageData {
     text: string
@@ -70,8 +61,9 @@ export function classifyDecryptFailure(
 
 export function useTeamChat(spaceId: string, visible: boolean) {
     const userName = useAppStore(s => s.userName)
+    const userId = useMemberStore(s => s.userId)
     const addNotification = useNotificationStore(s => s.addNotification)
-    const { canChat } = usePermissions()
+    const { canChat, isBanned } = usePermissions()
     const { doc, provider, synced, peerCount, authInfo } = useYDoc(spaceId)
     const { items, push } = useYArray<ChatMessage>(doc, 'messages')
     const { users, setLocalState, localClientId } = useAwareness(provider)
@@ -79,7 +71,7 @@ export function useTeamChat(spaceId: string, visible: boolean) {
     const [decrypted, setDecrypted] = useState<Map<string, DecryptedMessageData>>(new Map())
     const [failed, setFailed] = useState<Set<string>>(new Set())
     const [unread, setUnread] = useState(0)
-    const userId = useRef(localUserId()).current
+    const [keyRevision, setKeyRevision] = useState(0)
     const typingTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
     const seen = useRef<Set<string> | null>(null)
     const inFlight = useRef(new Set<string>())
@@ -105,8 +97,10 @@ export function useTeamChat(spaceId: string, visible: boolean) {
             setEncrypted(hasKey)
             if (hasKey) {
                 // Retry previously failed messages when a new key is configured
+                inFlight.current.clear()
                 failedRef.current = new Set()
                 setFailed(new Set())
+                setKeyRevision(v => v + 1)
             }
         })
 
@@ -206,7 +200,7 @@ export function useTeamChat(spaceId: string, visible: boolean) {
         return () => {
             live = false
         }
-    }, [items, encrypted, spaceId])
+    }, [items, encrypted, spaceId, keyRevision])
 
     const messages = useMemo<TeamMessage[]>(() => items.map(m => {
         if (!m.encrypted) {
@@ -245,7 +239,14 @@ export function useTeamChat(spaceId: string, visible: boolean) {
             if (m.encrypted && m.text === null && !m.decryptFailed) continue
             seen.current.add(m.id)
             if (!visible) setUnread(n => n + 1)
-            const mentioned = userName && m.text && new RegExp(`@${userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(m.text)
+            const escapedName = userName ? userName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : ''
+            const compactName = userName ? userName.replace(/\s+/g, '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : ''
+            const mentioned = Boolean(
+                userName && m.text && (
+                    new RegExp(`@${escapedName}\\b`, 'i').test(m.text) ||
+                    (compactName && new RegExp(`@${compactName}\\b`, 'i').test(m.text))
+                )
+            )
             if (mentioned) addNotification(`${m.sender || 'Someone'} mentioned you in team chat`, 'info')
             else if (m.replyToSender === userName) addNotification(`${m.sender || 'Someone'} replied to you in team chat`, 'info')
         }
@@ -276,10 +277,10 @@ export function useTeamChat(spaceId: string, visible: boolean) {
     useEffect(() => () => { if (typingTimer.current) clearTimeout(typingTimer.current) }, [])
 
     const retryPassword = useCallback(async (candidatePassword: string): Promise<{ ok: boolean; error?: string }> => {
-        const value = candidatePassword.trim()
-        if (!value) {
+        if (!candidatePassword || !candidatePassword.trim()) {
             return { ok: false, error: 'Enter the room password to retry.' }
         }
+        const value = candidatePassword
         const normalizedId = normalizeRoomId(spaceId)
         try {
             await initializeRoomEncryption(normalizedId, value)
@@ -300,8 +301,10 @@ export function useTeamChat(spaceId: string, visible: boolean) {
                 setVolatileRoomPassword(normalizedId, value)
             }
             failedRef.current = new Set()
+            inFlight.current.clear()
             setFailed(new Set())
             setEncrypted(true)
+            setKeyRevision(v => v + 1)
             return { ok: true }
         } catch (err) {
             return {
@@ -313,14 +316,20 @@ export function useTeamChat(spaceId: string, visible: boolean) {
 
     const send = useCallback(async (text: string, replyTo?: TeamMessage | null) => {
         const body = text.trim()
-        if (!body || !canChat) return
+        if (!body || !canChat || isBanned) return
         const reply = replyTo ? {
             replyToId: replyTo.id,
             replyToContent: (replyTo.text ?? '').slice(0, 100),
             replyToSender: replyTo.own ? userName : (replyTo.sender || 'Someone')
         } : undefined
         const id = crypto.randomUUID()
-        const key = encrypted ? encryptionService.getRoomKey(spaceId) : null
+        const roomRequiresEncryption = encrypted || authInfo.status !== 'unencrypted'
+        const key = encryptionService.getRoomKey(spaceId)
+
+        if (roomRequiresEncryption && !key) {
+            addNotification('Room encryption key is unavailable. Re-enter the room password before sending.', 'error')
+            return
+        }
 
         if (key) {
             // Keep replyToContent and replyToSender strictly inside the AES-GCM ciphertext
@@ -358,12 +367,12 @@ export function useTeamChat(spaceId: string, visible: boolean) {
             })
         }
         setLocalState('isTyping', false)
-    }, [canChat, userName, userId, encrypted, spaceId, push, setLocalState])
+    }, [canChat, isBanned, userName, userId, encrypted, authInfo.status, spaceId, push, setLocalState, addNotification])
 
     return {
         messages, send, typing, typingPeople, people,
         encrypted, synced, peerCount, authInfo, retryPassword,
-        canChat, unread
+        canChat: canChat && !isBanned, unread
     }
 }
 

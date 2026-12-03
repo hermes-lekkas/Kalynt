@@ -136,7 +136,7 @@
     background: var(--text-4);
 }
 
-.k-dot--agent { background: var(--violet); }
+.k-dot--agent { background: var(--agent); }
 .k-dot--success { background: var(--success); }
 .k-dot--warning { background: var(--warning); }
 .k-dot--danger { background: var(--danger); }
@@ -235,7 +235,7 @@
     transition: width var(--dur-3) var(--ease);
 }
 
-.k-progress--agent .k-progress__fill { background: var(--brand-gradient); }
+.k-progress--agent .k-progress__fill { background: var(--agent); }
 .k-progress--success .k-progress__fill { background: var(--success); }
 .k-progress--danger .k-progress__fill { background: var(--danger); }
 

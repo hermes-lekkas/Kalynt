@@ -17,6 +17,7 @@ const servicesDir = fileURLToPath(new URL('.', import.meta.url))
 
 const bundleContents = `
 export * from './encryptedProvider';
+export { signUpdate } from './updateIntegrityService';
 export { encryptionService, ROOM_ENCRYPTION_PROTOCOL_VERSION } from './encryptionService';
 export { p2pService, normalizeRoomId } from './p2pService';
 export { FileTransferService, FILE_CHUNK_SIZE, MAX_FILE_CHUNKS, computeSha256Hex } from './fileTransferService';
@@ -50,6 +51,8 @@ const { outputFiles } = await build({
                         contents: `
                             export const applyExtensionTheme = async () => {};
                             export const clearExtensionTheme = () => {};
+                            export const ensureExtensionThemeWatchers = () => {};
+                            export const restoreBuiltinTheme = () => {};
                             export const syncActiveExtensionTheme = async () => {};
                             export const restoreExtensionTheme = async () => {};
                             export default {};
@@ -188,16 +191,22 @@ test('wrong passwords and modified ciphertext are rejected', async () => {
     first.disableRoomEncryption('wrong-password'); second.disableRoomEncryption('wrong-password')
 })
 
-test('a zero-prefixed AES-GCM IV decrypts normally and still rejects the wrong key', async () => {
+test('a zero-prefixed AES-GCM IV decrypts normally and still rejects the wrong key or unsigned payload', async () => {
     const room = 'zero-iv'
     const salt = await first.initializeRoomEncryption(room, 'right')
     await second.initializeRoomEncryption(room, 'wrong', salt)
     const iv = new Uint8Array(12), text = new TextEncoder().encode('authenticated message')
-    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, first.getRoomEncryptionState(room).key, text)
+    const signed = await first.signUpdate(room, text)
+    const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, first.getRoomEncryptionState(room).key, signed)
     const packet = new Uint8Array(12 + ciphertext.byteLength)
     packet.set(iv); packet.set(new Uint8Array(ciphertext), 12)
     assert.deepEqual(await first.decryptRoomMessage(room, packet), text)
     await assert.rejects(second.decryptRoomMessage(room, packet), /Decryption failed/)
+    // Unsigned inner payload must fail closed when integrity verification is enabled
+    const unsignedCipher = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, first.getRoomEncryptionState(room).key, text)
+    const unsignedPacket = new Uint8Array(12 + unsignedCipher.byteLength)
+    unsignedPacket.set(iv); unsignedPacket.set(new Uint8Array(unsignedCipher), 12)
+    await assert.rejects(first.decryptRoomMessage(room, unsignedPacket), /Decryption failed/)
     first.disableRoomEncryption(room); second.disableRoomEncryption(room)
 })
 

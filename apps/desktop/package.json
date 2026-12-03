@@ -1,6 +1,6 @@
 {
     "name": "@kalynt/desktop",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "private": true,
     "productName": "Kalynt",
     "author": {
@@ -31,7 +31,7 @@
     "dependencies": {
         "@simple-git/argv-parser": "3.0.0",
         "chokidar": "^3.6.0",
-        "electron-updater": "^6.8.9",
+        "electron-updater": "^6.8.11",
         "node-llama-cpp": "^3.22.3",
         "node-pty": "^1.1.0",
         "simple-git": "^4.1.0",
@@ -39,7 +39,7 @@
     },
     "devDependencies": {
         "@anthropic-ai/sdk": "^0.135.0",
-        "@electron/rebuild": "^4.0.3",
+        "@electron/rebuild": "^4.2.1",
         "@fontsource-variable/instrument-sans": "^5.3.0",
         "@fontsource-variable/jetbrains-mono": "^5.3.0",
         "@monaco-editor/react": "^4.7.0",
@@ -55,9 +55,8 @@
         "@xterm/xterm": "^6.0.0",
         "concurrently": "^8.2.0",
         "cross-env": "^10.1.0",
-        "electron": "^40.6.1",
-        "electron-builder": "^25.1.8",
-        "extract-zip": "^2.0.1",
+        "electron": "^42.11.18",
+        "electron-builder": "^26.18.0",
         "fuse.js": "^7.1.0",
         "lucide-react": "^0.562.0",
         "monaco-editor": "^0.52.2",
@@ -65,12 +64,12 @@
         "react": "^18.2.0",
         "react-dom": "^18.2.0",
         "react-test-renderer": "^18.3.1",
-        "terser": "^5.46.0",
+        "terser": "^5.51.4",
         "tree-kill": "^1.2.2",
         "ts-node": "^10.9.2",
         "typescript": "5.7.3",
-        "uuid": "^9.0.0",
-        "vite": "^7.3.1",
+        "uuid": "^11.1.1",
+        "vite": "^7.3.8",
         "vite-plugin-electron": "^0.29.0",
         "vite-plugin-electron-renderer": "^0.14.0",
         "vscode-languageserver-protocol": "^3.17.5",
@@ -88,8 +87,16 @@
     "build": {
         "appId": "com.kalynt.app",
         "productName": "Kalynt",
-        "electronVersion": "40.6.1",
+        "electronVersion": "42.11.18",
         "npmRebuild": false,
+        "protocols": [
+            {
+                "name": "Kalynt",
+                "schemes": [
+                    "kalynt"
+                ]
+            }
+        ],
         "directories": {
             "output": "release"
         },
@@ -129,6 +136,7 @@
         },
         "win": {
             "icon": "public/Kalynt_256x256.ico",
+            "artifactName": "${productName}-Setup-${version}.${ext}",
             "target": [
                 {
                     "target": "nsis",
@@ -137,7 +145,6 @@
                     ]
                 }
             ],
-            "publisherName": "Hermes Lekkas",
             "verifyUpdateCodeSignature": false
         },
         "mac": {
@@ -152,14 +159,21 @@
                     "to": "bin/KalyntHelper"
                 }
             ],
-            "artifactName": "${productName}-${version}.${ext}",
+            "artifactName": "${productName}-${version}-${arch}.${ext}",
             "category": "public.app-category.developer-tools",
             "hardenedRuntime": true,
+            "entitlements": "build/entitlements.mac.plist",
+            "entitlementsInherit": "build/entitlements.mac.plist",
             "gatekeeperAssess": false
         },
         "linux": {
             "icon": "public/Kalynt.png",
             "executableName": "kalynt",
+            "desktop": {
+                "entry": {
+                    "MimeType": "x-scheme-handler/kalynt;"
+                }
+            },
             "target": [
                 "AppImage",
                 "deb"

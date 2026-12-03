@@ -9,11 +9,12 @@ import { Terminal } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { useAppStore } from '../../../stores/appStore'
-import { TERMINAL_DARK, TERMINAL_FONT, TERMINAL_LIGHT } from './xtermThemes'
+import { terminalPalette, TERMINAL_FONT } from './xtermThemes'
 import { createFileLinkProvider } from './fileLinkProvider'
 import '@xterm/xterm/css/xterm.css'
 
 interface OutputViewProps {
+    folder: string | null
     content: string
     running: boolean
     visible: boolean
@@ -21,14 +22,14 @@ interface OutputViewProps {
     onInput?: (data: string) => void
 }
 
-export function OutputView({ content, running, visible, emptyText, onInput }: OutputViewProps) {
-    const theme = useAppStore(s => s.theme)
+export function OutputView({ folder, content, running, visible, emptyText, onInput }: OutputViewProps) {
+    const theme = useAppStore(s => s.resolvedTheme)
     const hostRef = useRef<HTMLDivElement>(null)
     const termRef = useRef<Terminal | null>(null)
     const fitRef = useRef<FitAddon | null>(null)
     const written = useRef('')
-    const live = useRef({ running, onInput })
-    live.current = { running, onInput }
+    const live = useRef({ folder, running, onInput })
+    live.current = { folder, running, onInput }
 
     // Create once; later changes reach the instance through refs.
     useEffect(() => {
@@ -43,12 +44,12 @@ export function OutputView({ content, running, visible, emptyText, onInput }: Ou
             cursorBlink: false,
             cursorStyle: 'bar',
             scrollback: 10000,
-            theme: useAppStore.getState().theme === 'light' ? TERMINAL_LIGHT : TERMINAL_DARK
+            theme: terminalPalette(useAppStore.getState().resolvedTheme)
         })
         const fit = new FitAddon()
         term.loadAddon(fit)
         term.loadAddon(new WebLinksAddon((_e, uri) => window.electronAPI?.shell?.openExternal?.(uri)))
-        const linkDisposable = term.registerLinkProvider(createFileLinkProvider(term, () => null))
+        const linkDisposable = term.registerLinkProvider(createFileLinkProvider(term, () => live.current.folder))
         term.open(host)
         term.onData(data => {
             const { running: isRunning, onInput: send } = live.current
@@ -74,7 +75,7 @@ export function OutputView({ content, running, visible, emptyText, onInput }: Ou
     }, [])
 
     useEffect(() => {
-        if (termRef.current) termRef.current.options.theme = { ...(theme === 'light' ? TERMINAL_LIGHT : TERMINAL_DARK) }
+        if (termRef.current) termRef.current.options.theme = { ...(terminalPalette(theme)) }
     }, [theme])
 
     // Append only what's new; rewrite when the buffer was cleared or replaced.

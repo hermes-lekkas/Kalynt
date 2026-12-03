@@ -7,43 +7,90 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import type { Task, TasksConfiguration, Problem, ProblemMatcher } from '../../src/types/tasks'
+import { safeEnv } from './code-exec/binaries'
 
 type ConfigTask = Task & { script?: string }
 
+// Strips ANSI CSI, OSC, and 2-byte escape sequences before matching compiler output.
+// eslint-disable-next-line no-control-regex
+const ANSI_ESCAPE_RE = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b[@-Z\\-_]/g
+
+export function stripAnsi(text: string): string {
+    return text.replace(ANSI_ESCAPE_RE, '')
+}
+
 /** JSON with comments and trailing commas, as VS Code writes tasks.json. */
 export function parseJsonc(text: string): unknown {
-    let out = ''
+    let noComments = ''
     let inString = false
     for (let i = 0; i < text.length; i++) {
         const ch = text[i]
         const next = text[i + 1]
         if (inString) {
-            out += ch
-            if (ch === '\\') { out += next ?? ''; i++ } else if (ch === '"') inString = false
+            noComments += ch
+            if (ch === '\\' && i + 1 < text.length) {
+                noComments += next
+                i++
+            } else if (ch === '"') {
+                inString = false
+            }
         } else if (ch === '"') {
             inString = true
-            out += ch
+            noComments += ch
         } else if (ch === '/' && next === '/') {
             while (i < text.length && text[i] !== '\n') i++
-            out += '\n'
+            if (i < text.length) noComments += '\n'
         } else if (ch === '/' && next === '*') {
             i += 2
             while (i < text.length && !(text[i] === '*' && text[i + 1] === '/')) i++
             i++
         } else {
-            out += ch
+            noComments += ch
         }
     }
-    return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'))
+
+    // Strip trailing commas ONLY outside string literals.
+    let out = ''
+    inString = false
+    for (let i = 0; i < noComments.length; i++) {
+        const ch = noComments[i]
+        if (inString) {
+            out += ch
+            if (ch === '\\' && i + 1 < noComments.length) {
+                out += noComments[++i]
+            } else if (ch === '"') {
+                inString = false
+            }
+            continue
+        }
+        if (ch === '"') {
+            inString = true
+            out += ch
+            continue
+        }
+        if (ch === ',') {
+            let j = i + 1
+            while (j < noComments.length && /\s/.test(noComments[j])) j++
+            if (noComments[j] === '}' || noComments[j] === ']') {
+                continue
+            }
+        }
+        out += ch
+    }
+    return JSON.parse(out)
 }
 
 /** Replaces ${workspaceFolder}, ${env:NAME} and friends. */
 export function substituteVariables(value: string, workspacePath: string): string {
+    let resolvedEnv: NodeJS.ProcessEnv | null = null
     return value.replace(/\$\{([^}]+)\}/g, (match, name: string) => {
         if (name === 'workspaceFolder' || name === 'workspaceRoot' || name === 'cwd') return workspacePath
         if (name === 'workspaceFolderBasename') return path.basename(workspacePath)
         if (name === 'pathSeparator') return path.sep
-        if (name.startsWith('env:')) return process.env[name.slice(4)] ?? ''
+        if (name.startsWith('env:')) {
+            resolvedEnv ??= safeEnv()
+            return resolvedEnv[name.slice(4)] ?? ''
+        }
         return match
     })
 }
@@ -112,7 +159,9 @@ function detectTasks(workspacePath: string): Task[] {
         )
     }
     if (has('build.gradle') || has('build.gradle.kts')) {
-        const gradle = process.platform === 'win32' ? 'gradlew.bat' : (has('gradlew') ? './gradlew' : 'gradle')
+        const gradle = process.platform === 'win32'
+            ? (has('gradlew.bat') ? 'gradlew.bat' : 'gradle')
+            : (has('gradlew') ? './gradlew' : 'gradle')
         tasks.push(
             shellTask('gradle: build', gradle, ['build'], { kind: 'build', isDefault: true }),
             shellTask('gradle: test', gradle, ['test'], 'test')
@@ -165,30 +214,53 @@ const severityOf = (text = ''): Problem['severity'] => {
     return lower.includes('error') ? 'error' : lower.includes('warn') ? 'warning' : 'info'
 }
 
-/** Reads problems from output lines; multi-line patterns are matched in sequence. */
-export function parseProblems(output: string, matcher: ProblemMatcher, workspacePath: string): Problem[] {
+export interface ProblemStreamMatcher {
+    pushLine(line: string): Problem[]
+}
+
+/** Creates a stateful line-by-line problem matcher that preserves multi-line state across chunks. */
+export function createProblemStreamMatcher(matcher: ProblemMatcher, workspacePath: string): ProblemStreamMatcher {
     const patterns = Array.isArray(matcher.pattern) ? matcher.pattern : matcher.pattern ? [matcher.pattern] : []
-    const problems: Problem[] = []
+    const compiled: Array<{ spec: (typeof patterns)[number]; regex: RegExp }> = []
+    for (const spec of patterns) {
+        try {
+            compiled.push({ spec, regex: new RegExp(spec.regexp) })
+        } catch {
+            return { pushLine: () => [] }
+        }
+    }
+
     let index = 0
     let captured: Partial<Problem> & { severityText?: string } = {}
 
-    for (const line of output.split(/\r?\n/)) {
-        const pattern = patterns[index]
-        if (!pattern) break
-        let match: RegExpExecArray | null = null
-        try { match = new RegExp(pattern.regexp).exec(line) } catch { return problems }
+    const pushLine = (rawLine: string): Problem[] => {
+        if (!compiled.length) return []
+        const line = stripAnsi(rawLine)
+        const current = compiled[index]
+        let match = current.regex.exec(line)
         if (!match) {
-            if (index > 0) { index = 0; captured = {} }
-            continue
+            if (index > 0) {
+                index = 0
+                captured = {}
+                // Re-test the line against the first pattern in case it starts a new diagnostic.
+                match = compiled[0].regex.exec(line)
+                if (!match) return []
+            } else {
+                return []
+            }
         }
+
+        const pattern = compiled[index].spec
         if (pattern.file) captured.file = match[pattern.file]
         if (pattern.line) captured.line = parseInt(match[pattern.line], 10)
         if (pattern.column && match[pattern.column]) captured.column = parseInt(match[pattern.column], 10)
         if (pattern.message) captured.message = match[pattern.message]
         if (pattern.severity) captured.severityText = match[pattern.severity]
         if (pattern.code) captured.code = match[pattern.code]
-        if (++index < patterns.length) continue
 
+        if (++index < compiled.length) return []
+
+        const problems: Problem[] = []
         if (captured.file && captured.message) {
             problems.push({
                 file: path.isAbsolute(captured.file) ? captured.file : path.join(workspacePath, captured.file),
@@ -202,6 +274,19 @@ export function parseProblems(output: string, matcher: ProblemMatcher, workspace
         }
         index = 0
         captured = {}
+        return problems
+    }
+
+    return { pushLine }
+}
+
+/** Reads problems from output lines; multi-line patterns are matched in sequence. */
+export function parseProblems(output: string, matcher: ProblemMatcher, workspacePath: string): Problem[] {
+    const stream = createProblemStreamMatcher(matcher, workspacePath)
+    const problems: Problem[] = []
+    for (const line of output.split(/\r?\n/)) {
+        const found = stream.pushLine(line)
+        if (found.length) problems.push(...found)
     }
     return problems
 }

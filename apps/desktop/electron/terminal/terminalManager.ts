@@ -62,7 +62,7 @@ export class TerminalSessionManager extends EventEmitter {
         // Ensure storage directory exists
         if (!fs.existsSync(this.sessionStoragePath)) {
             try {
-                fs.mkdirSync(this.sessionStoragePath, { recursive: true })
+                fs.mkdirSync(this.sessionStoragePath, { recursive: true, mode: 0o700 })
             } catch (err) {
                 console.error('[SessionManager] Failed to create sessions dir:', err)
             }
@@ -326,7 +326,7 @@ export class TerminalSessionManager extends EventEmitter {
                 commandHistory: session.commandHistory.slice(-100)
             }
 
-            fs.writeFileSync(sessionFile, JSON.stringify(sessionData, null, 2))
+            fs.writeFileSync(sessionFile, JSON.stringify(sessionData, null, 2), { mode: 0o600 })
             return true
         } catch (error) {
             console.error(`[SessionManager] Error saving session ${sessionId}:`, error)
@@ -391,15 +391,19 @@ export class TerminalSessionManager extends EventEmitter {
         }
 
         try {
+            const { env: _strippedEnv, ...safeSession } = session
             const exportData = {
-                session,
+                session: {
+                    ...safeSession,
+                    env: {}
+                },
                 exportDate: new Date().toISOString(),
                 version: '1.0.0',
                 app: 'Kalynt Terminal'
             }
 
             fs.mkdirSync(path.dirname(validatedPath), { recursive: true })
-            fs.writeFileSync(validatedPath, JSON.stringify(exportData, null, 2))
+            fs.writeFileSync(validatedPath, JSON.stringify(exportData, null, 2), { mode: 0o600 })
             return true
         } catch (error) {
             console.error(`[SessionManager] Error exporting session ${sessionId}:`, error)

@@ -110,15 +110,22 @@ async function importLegacy(): Promise<void> {
     }
 }
 
+let listSeq = 0
+let openSeq = 0
+let activeSpaceId: string | undefined
+
 export const useAgentSessionStore = create<AgentSessionState>()((set, get) => ({
     summaries: [],
     current: null,
     revision: 0,
 
     loadList: async spaceId => {
+        activeSpaceId = spaceId
         if (!api()) return
+        const seq = ++listSeq
         await importLegacy()
         const summaries = await api()!.listSessions(spaceId)
+        if (seq !== listSeq) return
         const matching = (Array.isArray(summaries) ? summaries : []).filter(s => !s.spaceId || s.spaceId === spaceId)
         const combined = new Map<string, SessionSummary>(matching.map(summary => [summary.id, summary]))
         for (const session of pending.values()) {
@@ -130,14 +137,17 @@ export const useAgentSessionStore = create<AgentSessionState>()((set, get) => ({
     },
 
     open: async id => {
+        const seq = ++openSeq
         await get().saveNow().catch(reportError)
         const loaded = pending.get(id) ?? await api()?.loadSession(id) as AgentSession | null
+        if (seq !== openSeq) return
         if (!loaded || typeof loaded.id !== 'string' || !Array.isArray(loaded.items)) return
         // Older files may miss newer fields.
         set(state => ({ current: { ...newSession(loaded.spaceId), ...loaded }, revision: state.revision + 1 }))
     },
 
     create: spaceId => {
+        openSeq += 1
         void get().saveNow().catch(reportError)
         const session = newSession(spaceId)
         set(state => ({ current: session, revision: state.revision + 1 }))
@@ -157,6 +167,7 @@ export const useAgentSessionStore = create<AgentSessionState>()((set, get) => ({
         if (session?.items.length) candidates.set(session.id, session)
         await Promise.all([...candidates.values()].map(async candidate => {
             await persist(candidate)
+            if (activeSpaceId && candidate.spaceId && candidate.spaceId !== activeSpaceId) return
             const summary = toSummary(candidate)
             set(state => ({ summaries: [summary, ...state.summaries.filter(s => s.id !== candidate.id)] }))
         }))
@@ -194,6 +205,14 @@ export const useAgentSessionStore = create<AgentSessionState>()((set, get) => ({
     },
 
     remove: async id => {
+        // Cancel pending debounced saves and bump epoch BEFORE deleting so an in-flight
+        // autosave cannot resurrect the deleted session on disk.
+        if (saveTimer) { clearTimeout(saveTimer); saveTimer = null }
+        epochs.set(id, (epochs.get(id) ?? 0) + 1)
+        pending.delete(id)
+        if (get().current?.id === id) {
+            set({ current: null })
+        }
         await writes.get(id)?.catch(() => undefined)
         const result = await api()?.deleteSession(id)
         if (!result?.ok) throw new Error(result?.error ?? 'The conversation could not be deleted.')

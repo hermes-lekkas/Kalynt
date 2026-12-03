@@ -56,14 +56,19 @@ function WorkspaceEncryption({ spaceId, spaceName }: { spaceId: string; spaceNam
             danger: true
         })
         if (!ok) return
-        await clearRoomPassword(spaceId)
-        encryptionService.clearRoomKey(spaceId)
-        disableRoomEncryption(spaceId)
-        if (p2pService.isConnected(spaceId)) {
-            await p2pService.reconnect(spaceId, null)
+        setError(null)
+        try {
+            await clearRoomPassword(spaceId)
+            encryptionService.clearRoomKey(spaceId)
+            disableRoomEncryption(spaceId)
+            if (p2pService.isConnected(spaceId)) {
+                await p2pService.reconnect(spaceId, null)
+            }
+            setStored(null)
+            setPassword('')
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e))
         }
-        setStored(null)
-        setPassword('')
     }
 
     return (
@@ -101,24 +106,37 @@ function GithubToken() {
     const [visible, setVisible] = useState(false)
     const [busy, setBusy] = useState(false)
     const [saved, setSaved] = useState(false)
+    const [error, setError] = useState<string | null>(null)
 
     useEffect(() => {
-        window.electronAPI?.safeStorage?.get('github-update-token')
-            .then((r: { success?: boolean; value?: string }) => { if (r?.success && r.value) { setToken(r.value); setStored(true) } })
+        let live = true
+        window.electronAPI?.safeStorage?.hasKey?.('github-update-token')
+            .then((r: { success?: boolean; hasKey?: boolean }) => {
+                if (live && r?.success && r.hasKey) {
+                    setStored(true)
+                }
+            })
             .catch(() => undefined)
+        return () => { live = false }
     }, [])
 
     const save = async () => {
         if (!token.trim()) return
         setBusy(true)
+        setError(null)
         try {
             const r = await window.electronAPI?.safeStorage?.set({ key: 'github-update-token', value: token.trim() })
             if (r?.success) {
                 await window.electronAPI?.update?.configureToken(token.trim())
+                setToken('')
                 setStored(true)
                 setSaved(true)
                 setTimeout(() => setSaved(false), 1800)
+            } else {
+                setError(r?.error || 'Could not save the GitHub token to your system keychain.')
             }
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e))
         } finally {
             setBusy(false)
         }
@@ -126,11 +144,14 @@ function GithubToken() {
 
     const remove = async () => {
         setBusy(true)
+        setError(null)
         try {
             await window.electronAPI?.safeStorage?.delete('github-update-token')
             await window.electronAPI?.update?.configureToken('')
             setToken('')
             setStored(false)
+        } catch (e) {
+            setError(e instanceof Error ? e.message : String(e))
         } finally {
             setBusy(false)
         }
@@ -142,28 +163,64 @@ function GithubToken() {
             description="Optional. Used to clone, pull and push private repositories over HTTPS, and to download updates from private release feeds. Stored in your system keychain."
             actions={stored ? <Badge tone="success">Saved</Badge> : undefined}
         >
-            <div className="set-inline">
-                <TextInput
-                    mono
-                    type={visible ? 'text' : 'password'}
-                    value={token}
-                    aria-label="GitHub personal access token"
-                    placeholder="ghp_…"
-                    onChange={e => setToken(e.target.value)}
-                    trailing={<IconButton size="sm" label={visible ? 'Hide token' : 'Show token'} icon={visible ? <EyeOff size={13} /> : <Eye size={13} />} onClick={() => setVisible(v => !v)} />}
-                />
-                <Button variant="primary" loading={busy} onClick={save} disabled={!token.trim()}>Save token</Button>
-                {stored && <Button variant="ghost" onClick={remove} disabled={busy}>Remove</Button>}
-                <SavedNote show={saved} />
-            </div>
+            <Field label="Token" error={error}>
+                {id => (
+                    <div className="set-inline">
+                        <TextInput
+                            id={id}
+                            mono
+                            type={visible ? 'text' : 'password'}
+                            value={token}
+                            aria-label="GitHub personal access token"
+                            placeholder={stored ? 'Saved in keychain — enter a new token to replace' : 'ghp_…'}
+                            onChange={e => setToken(e.target.value)}
+                            trailing={<IconButton size="sm" label={visible ? 'Hide token' : 'Show token'} icon={visible ? <EyeOff size={13} /> : <Eye size={13} />} onClick={() => setVisible(v => !v)} />}
+                        />
+                        <Button variant="primary" loading={busy} onClick={save} disabled={!token.trim()}>Save token</Button>
+                        {stored && <Button variant="ghost" onClick={remove} disabled={busy}>Remove</Button>}
+                        <SavedNote show={saved} />
+                    </div>
+                )}
+            </Field>
         </SettingsSection>
     )
 }
 
 export function SecuritySettings() {
     const currentSpace = useAppStore(s => s.currentSpace)
+    const [backendWarning, setBackendWarning] = useState<string | null>(null)
+
+    useEffect(() => {
+        let live = true
+        window.electronAPI?.safeStorage?.getBackendStatus?.()
+            .then(status => {
+                if (!live || !status) return
+                if (status.isBasicText) {
+                    setBackendWarning(
+                        'Linux Secret Service (GNOME Keyring or KWallet) is not active. Kalynt will refuse to store secrets using Electron’s insecure basic_text backend. Enable and unlock a desktop keyring, then restart Kalynt.'
+                    )
+                } else if (!status.secure) {
+                    setBackendWarning(
+                        `OS credential encryption is currently unavailable (backend: ${status.backend || 'unknown'}). Secrets cannot be persisted securely until a system keychain is available.`
+                    )
+                } else {
+                    setBackendWarning(null)
+                }
+            })
+            .catch(() => undefined)
+        return () => { live = false }
+    }, [])
+
     return (
         <SettingsPage title="Security" description="API keys and tokens live in your operating system's keychain, not in plain files.">
+            {backendWarning && (
+                <SettingsSection
+                    title="System keychain warning"
+                    actions={<Badge tone="warning">Unavailable</Badge>}
+                >
+                    <p className="set-note">{backendWarning}</p>
+                </SettingsSection>
+            )}
             {currentSpace
                 ? <WorkspaceEncryption key={currentSpace.id} spaceId={currentSpace.id} spaceName={currentSpace.name} />
                 : <p className="set-note">Open a workspace to set its room password.</p>}

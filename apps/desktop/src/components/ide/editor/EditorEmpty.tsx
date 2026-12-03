@@ -27,9 +27,9 @@ export function EditorEmpty({ hasFolder, onOpenFolder }: EditorEmptyProps) {
         return (
             <div className="editor-empty">
                 <img src={LOGO_URL} alt="" width={44} height={44} className="editor-empty__mark" />
-                <h2 className="editor-empty__title">Open a folder to start</h2>
+                <h2 className="editor-empty__title">Open a project folder</h2>
                 <p className="editor-empty__text">
-                    The explorer, search, source control, terminal and agent all work inside the folder you choose.
+                    Project files stay in the folder you open. Team chat and shared files are available from this workspace.
                 </p>
                 <Button variant="primary" icon={<FolderOpen size={15} />} onClick={onOpenFolder}>Open folder</Button>
             </div>

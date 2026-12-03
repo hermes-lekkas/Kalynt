@@ -5,27 +5,51 @@
  * IPC handlers for Dependency Manager
  */
 
+import path from 'node:path'
 import { ipcMain, BrowserWindow } from 'electron'
 import { getDependencyManager } from '../terminal/dependencyManager'
+import { validatePath } from '../utils/pathValidator'
 
-export function registerDependencyHandlers(getMainWindow: () => BrowserWindow | null): void {
+export function registerDependencyHandlers(
+    getMainWindow: () => BrowserWindow | null,
+    getCurrentWorkspacePath?: () => string | null
+): void {
     const dependencyManager = getDependencyManager()
 
     dependencyManager.setWindowGetter(getMainWindow)
 
+    const resolveWorkspace = (requested?: string): string => {
+        const active = getCurrentWorkspacePath?.()
+        if (active) {
+            return requested ? validatePath(active, requested) : path.resolve(active)
+        }
+        if (getCurrentWorkspacePath) {
+            throw new Error('No workspace open')
+        }
+        if (typeof requested !== 'string' || !requested.trim() || requested.includes('\0')) {
+            throw new Error('Invalid workspace path')
+        }
+        return path.resolve(requested)
+    }
+
     // Detect package manager in workspace
     ipcMain.handle('deps:detect', async (_event, workspacePath: string) => {
-        const manager = await dependencyManager.detectPackageManager(workspacePath)
-        return manager ? {
-            success: true,
-            manager: {
-                name: manager.name,
-                command: manager.command,
-                manifestFile: manager.manifestFile,
-                lockFile: manager.lockFile,
-                languageId: manager.languageId
-            }
-        } : { success: false, error: 'No package manager detected' }
+        try {
+            const safeWorkspace = resolveWorkspace(workspacePath)
+            const manager = await dependencyManager.detectPackageManager(safeWorkspace)
+            return manager ? {
+                success: true,
+                manager: {
+                    name: manager.name,
+                    command: manager.command,
+                    manifestFile: manager.manifestFile,
+                    lockFile: manager.lockFile,
+                    languageId: manager.languageId
+                }
+            } : { success: false, error: 'No package manager detected' }
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // Get package manager for language
@@ -49,32 +73,62 @@ export function registerDependencyHandlers(getMainWindow: () => BrowserWindow | 
         dev?: boolean
         version?: string
     }) => {
-        return dependencyManager.installPackage(packageName, options)
+        try {
+            const safeWorkspace = resolveWorkspace(options?.workspacePath)
+            return dependencyManager.installPackage(packageName, { ...options, workspacePath: safeWorkspace })
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // Install all dependencies from manifest
     ipcMain.handle('deps:installAll', async (_event, workspacePath: string) => {
-        return dependencyManager.installAllDependencies(workspacePath)
+        try {
+            const safeWorkspace = resolveWorkspace(workspacePath)
+            return dependencyManager.installAllDependencies(safeWorkspace)
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // Uninstall a package
     ipcMain.handle('deps:uninstall', async (_event, packageName: string, workspacePath: string) => {
-        return dependencyManager.uninstallPackage(packageName, workspacePath)
+        try {
+            const safeWorkspace = resolveWorkspace(workspacePath)
+            return dependencyManager.uninstallPackage(packageName, safeWorkspace)
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // Update package(s)
     ipcMain.handle('deps:update', async (_event, packageName: string | null, workspacePath: string) => {
-        return dependencyManager.updatePackage(packageName, workspacePath)
+        try {
+            const safeWorkspace = resolveWorkspace(workspacePath)
+            return dependencyManager.updatePackage(packageName, safeWorkspace)
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // List installed packages
     ipcMain.handle('deps:list', async (_event, workspacePath: string) => {
-        return dependencyManager.listPackages(workspacePath)
+        try {
+            const safeWorkspace = resolveWorkspace(workspacePath)
+            return dependencyManager.listPackages(safeWorkspace)
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // Initialize new project
     ipcMain.handle('deps:init', async (_event, managerName: string, workspacePath: string) => {
-        return dependencyManager.initProject(managerName, workspacePath)
+        try {
+            const safeWorkspace = resolveWorkspace(workspacePath)
+            return dependencyManager.initProject(managerName, safeWorkspace)
+        } catch (error) {
+            return { success: false, error: error instanceof Error ? error.message : String(error) }
+        }
     })
 
     // Get supported package managers

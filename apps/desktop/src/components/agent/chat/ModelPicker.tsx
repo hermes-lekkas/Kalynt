@@ -27,6 +27,8 @@ export function ModelPicker({ model }: { model: ModelChoiceApi }) {
     const setShowSettings = useAppStore(s => s.setShowSettings)
     const setSettingsTab = useAppStore(s => s.setSettingsTab)
     const { choice } = model
+    const destination = choice.mode === 'offline' ? 'On device'
+        : choice.provider === 'local-server' ? 'Local server' : providerInfo(choice.provider).label
 
     const openSettings = () => {
         setOpen(false)
@@ -43,10 +45,11 @@ export function ModelPicker({ model }: { model: ModelChoiceApi }) {
                 onClick={() => setOpen(o => !o)}
                 aria-haspopup="dialog"
                 aria-expanded={open}
-                title="Choose the model the agent uses"
+                title={model.ready ? `${destination} · ${model.label}` : "Choose the model the agent uses"}
+                aria-label="Choose the model the agent uses"
             >
                 {choice.mode === 'cloud' && choice.provider !== 'local-server' ? <Cloud size={12} aria-hidden /> : <Cpu size={12} aria-hidden />}
-                <span className="truncate">{model.label}</span>
+                <span className="truncate">{model.ready ? `${destination} · ${model.label}` : model.label}</span>
                 {choice.mode === 'cloud' && choice.provider !== 'local-server' && model.ready && <span className="model-trigger__effort">{model.effort}</span>}
                 <ChevronDown size={12} aria-hidden />
             </button>

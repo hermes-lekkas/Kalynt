@@ -97,9 +97,10 @@ test('TerminalSessionManager: blocks sessionId traversal and enforces export/imp
         plugins: [{
             name: 'mock-electron',
             setup(b) {
+                globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
                 b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
-                    contents: `export const app = { getPath: () => ${JSON.stringify(root)} }`
+                    contents: 'export const app = { getPath: () => globalThis.__KALYNT_TEST_ROOT }'
                 }))
             }
         }]

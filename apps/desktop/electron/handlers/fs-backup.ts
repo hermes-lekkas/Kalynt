@@ -21,7 +21,14 @@ export async function copyFolder(src: string, dest: string): Promise<number> {
             if (entry.isSymbolicLink()) {
                 // Keep links as links; following them could copy far outside the folder.
                 try {
-                    await fs.promises.symlink(await fs.promises.readlink(source), target)
+                    const linkTarget = await fs.promises.readlink(source)
+                    let linkType: 'file' | 'dir' | 'junction' | undefined
+                    if (process.platform === 'win32') {
+                        const resolvedTarget = path.resolve(path.dirname(source), linkTarget)
+                        const targetStat = await fs.promises.stat(resolvedTarget).catch(() => null)
+                        linkType = targetStat?.isDirectory() ? 'junction' : 'file'
+                    }
+                    await fs.promises.symlink(linkTarget, target, linkType)
                 } catch (err) {
                     console.warn('[Backup] Skipped link', source, err)
                 }

@@ -83,8 +83,8 @@ class HardwareService {
         }
     }
 
-    async getRAMInfo(): Promise<{ totalRAM: number; availableRAM: number; usedRAM: number }> {
-        const info = await this.getHardwareInfo()
+    async getRAMInfo(forceRefresh: boolean = false): Promise<{ totalRAM: number; availableRAM: number; usedRAM: number }> {
+        const info = await this.getHardwareInfo(forceRefresh)
         return {
             totalRAM: info.totalRAM,
             availableRAM: info.availableRAM,
@@ -113,7 +113,7 @@ class HardwareService {
 
     startRAMMonitoring(callback: (ramInfo: { totalRAM: number; availableRAM: number; usedRAM: number }) => void): () => void {
         const intervalId = setInterval(async () => {
-            const ramInfo = await this.getRAMInfo()
+            const ramInfo = await this.getRAMInfo(true)
             callback(ramInfo)
         }, 1000)
 

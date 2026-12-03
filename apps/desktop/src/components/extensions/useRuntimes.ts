@@ -4,8 +4,9 @@
  * Detects installed language runtimes and installs or removes the ones
  * Kalynt manages, with live progress and logs.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useNotificationStore } from '../../stores/notificationStore'
+import { lspClient } from '../../services/lspClient'
 import { confirmAction } from '../ui'
 import { RUNTIME_CATALOG, type RuntimeEntry } from './runtimeCatalog'
 
@@ -40,22 +41,40 @@ export function useRuntimes() {
         }).catch(() => undefined)
     }, [])
 
+    const mountedRef = useRef(true)
+    const recheckTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
     const check = useCallback(async () => {
         setChecking(true)
-        const entries = await Promise.all(RUNTIME_CATALOG.map(async (rt): Promise<[string, RuntimeState]> => {
-            if (rt.builtIn) return [rt.id, { installed: true }]
-            try {
-                const r = await mgmt()?.check?.(rt.id)
-                if (r?.success && (r.isInstalled || r.installed)) return [rt.id, { installed: true, version: r.version, managed: r.managedByKalynt }]
-            } catch { /* treat as missing */ }
-            return [rt.id, { installed: false }]
-        }))
-        setStates(Object.fromEntries(entries))
+        const results: Array<[string, RuntimeState]> = []
+        const queue = [...RUNTIME_CATALOG]
+        const workers = Array.from({ length: 6 }, async () => {
+            while (queue.length > 0 && mountedRef.current) {
+                const rt = queue.shift()
+                if (!rt) break
+                if (rt.builtIn) {
+                    results.push([rt.id, { installed: true }])
+                    continue
+                }
+                try {
+                    const r = await mgmt()?.check?.(rt.id)
+                    if (r?.success && (r.isInstalled || r.installed)) {
+                        results.push([rt.id, { installed: true, version: r.version, managed: r.managedByKalynt }])
+                        continue
+                    }
+                } catch { /* treat as missing */ }
+                results.push([rt.id, { installed: false }])
+            }
+        })
+        await Promise.all(workers)
+        if (!mountedRef.current) return
+        setStates(Object.fromEntries(results))
         setChecking(false)
     }, [])
 
     useEffect(() => {
-        check()
+        mountedRef.current = true
+        void check()
         const offs: Array<unknown> = [
             mgmt()?.onDownloadProgress?.((p: { runtimeId: string; bytesDownloaded?: number; totalBytes?: number; progress?: number; speed: number }) => {
                 const fraction = p.totalBytes ? (p.bytesDownloaded ?? 0) / p.totalBytes : p.progress !== undefined ? p.progress / 100 : undefined
@@ -63,13 +82,22 @@ export function useRuntimes() {
             }),
             mgmt()?.onStatus?.((s: { runtimeId: string; status: InstallProgress['phase']; message?: string; error?: string }) => {
                 setProgress(prev => ({ ...prev, [s.runtimeId]: { ...prev[s.runtimeId], phase: s.status, message: s.error || s.message } }))
-                if (s.status === 'completed') setTimeout(check, 800)
+                if (s.status === 'completed') {
+                    lspClient.resetUnavailable()
+                    if (recheckTimerRef.current) clearTimeout(recheckTimerRef.current)
+                    recheckTimerRef.current = setTimeout(() => { void check() }, 800)
+                }
             }),
             mgmt()?.onLog?.((l: { runtimeId: string; message: string }) => {
                 setLogs(prev => ({ ...prev, [l.runtimeId]: [...(prev[l.runtimeId] ?? []), l.message].slice(-200) }))
             })
         ]
         return () => {
+            mountedRef.current = false
+            if (recheckTimerRef.current) {
+                clearTimeout(recheckTimerRef.current)
+                recheckTimerRef.current = null
+            }
             offs.forEach(off => { if (typeof off === 'function') off() })
         }
     }, [check])

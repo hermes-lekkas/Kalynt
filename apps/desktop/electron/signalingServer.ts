@@ -30,6 +30,24 @@ const MAX_TOTAL_TOPICS = 2000
 const MAX_TOPIC_NAME_LENGTH = 256
 const EXISTING_SERVER_PROBE_TIMEOUT_MS = 1500
 
+function isAllowedSignalingOrigin(origin: unknown): boolean {
+    if (origin === undefined || origin === null || origin === '' || origin === 'null' || origin === 'file://') {
+        return true
+    }
+    if (typeof origin !== 'string') return false
+    if (origin.startsWith('file://')) return true
+    try {
+        const parsed = new URL(origin)
+        const isLoopbackHost = parsed.hostname === 'localhost' || parsed.hostname === '127.0.0.1' || parsed.hostname === '[::1]' || parsed.hostname === '::1'
+        if (parsed.protocol === 'http:' && isLoopbackHost) {
+            return true
+        }
+        return false
+    } catch {
+        return false
+    }
+}
+
 export interface SignalingServerHandle {
     port: number
     url: string
@@ -111,12 +129,23 @@ export function startSignalingServer(port: number = 4444): Promise<SignalingServ
             noServer: true,
             maxPayload: MAX_PAYLOAD_BYTES
         })
+        wss.on('error', (err: unknown) => {
+            console.warn('[Signaling] WSS error:', err)
+        })
         const server = http.createServer((_req: any, res: any) => {
             res.writeHead(200, { 'Content-Type': 'text/plain' })
             res.end(HEALTH_RESPONSE_BODY)
         })
 
         wss.on('connection', (conn: any) => {
+            conn.on('error', () => {
+                try {
+                    conn.terminate()
+                } catch {
+                    // Ignore errors terminating broken socket
+                }
+            })
+
             const subscribedTopics = new Set<string>()
             let closed = false
             let pongReceived = true
@@ -226,6 +255,13 @@ export function startSignalingServer(port: number = 4444): Promise<SignalingServ
         })
 
         server.on('upgrade', (request: any, socket: any, head: any) => {
+            const origin = request?.headers?.origin
+            if (!isAllowedSignalingOrigin(origin)) {
+                console.warn('[Signaling] Rejected WebSocket upgrade from disallowed origin:', String(origin).slice(0, 120))
+                socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')
+                socket.destroy()
+                return
+            }
             if (wss.clients.size >= MAX_CONNECTIONS) {
                 socket.write('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n')
                 socket.destroy()

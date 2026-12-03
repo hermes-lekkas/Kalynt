@@ -85,7 +85,7 @@ export interface WorkspaceScanDeps {
     chat: (
         messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
         provider: AIProvider,
-        options: { temperature?: number; maxTokens?: number; model?: string; signal?: AbortSignal }
+        options: { temperature?: number; maxTokens?: number; model?: string; disableThinking?: boolean; disableCache?: boolean; signal?: AbortSignal }
     ) => Promise<{ content: string; error?: string }>
     offlineGenerate?: (
         messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
@@ -580,10 +580,14 @@ export class WorkspaceScanService {
             }
             if (chunk.truncated) clipped = true
 
+            const numberedLines = chunk.text
+                .split('\n')
+                .map((l, idx) => `${chunk.startLine + idx}: ${l}`)
+                .join('\n')
             const rangeNote = `${lineCount} lines total, showing lines ${chunk.startLine}-${chunk.endLine}`
             const prompt = options.aiMode === 'offline'
-                ? `Review "${file.name}" (${rangeNote}) for bugs and issues.\n\n${chunk.text}\n\nRespond with ONLY this JSON (no other text):\n{"issues":[{"type":"bug","severity":"high","line":${chunk.startLine},"description":"what is wrong","suggestion":"how to fix"}]}\nIf no issues: {"issues":[]}`
-                : `Analyze this ${language} code for bugs, security issues, and improvements.\n\nFile: ${file.name} (${rangeNote})\n\n\`\`\`${language.toLowerCase()}\n${chunk.text}\n\`\`\`\n\nFind REAL issues only. Output JSON with issues array. If no issues, return {"issues": []}`
+                ? `Review "${file.name}" (${rangeNote}) for bugs and issues.\n\n${numberedLines}\n\nRespond with ONLY this JSON (no other text):\n{"issues":[{"type":"bug","severity":"high","line":${chunk.startLine},"description":"what is wrong","suggestion":"how to fix"}]}\nIf no issues: {"issues":[]}`
+                : `Analyze this ${language} code for bugs, security issues, and improvements.\n\nFile: ${file.name} (${rangeNote})\n\n\`\`\`${language.toLowerCase()}\n${numberedLines}\n\`\`\`\n\nFind REAL issues only. Output JSON with issues array. If no issues, return {"issues": []}`
 
             const response = await this.invokeModel(prompt, language, options, deps, signal)
             if (this.shouldStop || signal.aborted) {
@@ -596,7 +600,11 @@ export class WorkspaceScanService {
                 totalLines: lineCount,
                 truncated: chunk.truncated
             }
-            issues.push(...this.parseIssues(response, file, reviewedRange))
+            const parsed = this.parseIssues(response, file, reviewedRange)
+            if (!parsed.ok) {
+                throw new Error(parsed.error)
+            }
+            issues.push(...parsed.issues)
         }
 
         return { status: 'analyzed', issues, clipped }
@@ -609,7 +617,10 @@ export class WorkspaceScanService {
         deps: WorkspaceScanDeps,
         signal: AbortSignal
     ): Promise<string> {
-        if (options.aiMode === 'offline' && options.loadedModelId && deps.offlineGenerate) {
+        if (options.aiMode === 'offline') {
+            if (!options.loadedModelId || !deps.offlineGenerate) {
+                throw new Error('Offline review requires a loaded local model. Load a GGUF model or switch to a cloud provider.')
+            }
             await deps.offlineCancel?.().catch((error) => {
                 console.warn('[WorkspaceScan] Failed to cancel previous generation:', error)
             })
@@ -658,6 +669,8 @@ export class WorkspaceScanService {
                 temperature: 0.1,
                 maxTokens: 1200,
                 model: options.cloudModel,
+                disableThinking: true,
+                disableCache: true,
                 signal: fileController.signal
             })
             if (signal.aborted) return ''
@@ -670,30 +683,44 @@ export class WorkspaceScanService {
         }
     }
 
-    private parseIssues(response: string, file: DiscoveredFile, reviewedRange: ReviewedRange): ScanIssue[] {
+    private parseIssues(response: string, file: DiscoveredFile, reviewedRange: ReviewedRange): { ok: true; issues: ScanIssue[] } | { ok: false; error: string } {
+        const VALID_TYPES = new Set(['bug', 'security', 'performance', 'improvement'])
+        const VALID_SEVERITIES = new Set(['critical', 'high', 'medium', 'low'])
         try {
             let jsonStr = response
-            const jsonMatch = /```json?\n?([\s\S]*?)\n?```/.exec(response) || /\{[\s\S]*\}/.exec(response)
-            if (jsonMatch) jsonStr = jsonMatch[1] || jsonMatch[0]
+            const fenceMatch = /```(?:json)?\s*\r?\n?([\s\S]*?)\r?\n?```/i.exec(response)
+            const objMatch = /\{[\s\S]*\}/.exec(fenceMatch ? fenceMatch[1] : response)
+            if (objMatch) jsonStr = objMatch[0]
+            else if (fenceMatch) jsonStr = fenceMatch[1]
 
             const analysis = JSON.parse(jsonStr)
-            if (!analysis.issues || !Array.isArray(analysis.issues)) return []
+            if (!analysis || !Array.isArray(analysis.issues)) {
+                return { ok: false, error: `Model returned JSON without an "issues" array for ${file.name}.` }
+            }
 
-            return analysis.issues
+            const issues: ScanIssue[] = analysis.issues
                 .filter((issue: any) => issue?.description && issue?.suggestion)
-                .map((issue: any) => ({
-                    file: file.name,
-                    path: file.path,
-                    type: issue.type || 'improvement',
-                    severity: issue.severity || 'medium',
-                    line: typeof issue.line === 'number' ? issue.line : undefined,
-                    description: String(issue.description),
-                    suggestion: String(issue.suggestion),
-                    reviewedRange
-                }))
+                .map((issue: any) => {
+                    const rawType = String(issue.type || 'improvement').toLowerCase()
+                    const rawSeverity = String(issue.severity || 'medium').toLowerCase()
+                    const rawLine = typeof issue.line === 'number' && Number.isFinite(issue.line)
+                        ? Math.min(reviewedRange.endLine, Math.max(reviewedRange.startLine, Math.round(issue.line)))
+                        : undefined
+                    return {
+                        file: file.name,
+                        path: file.path,
+                        type: (VALID_TYPES.has(rawType) ? rawType : 'improvement') as ScanIssue['type'],
+                        severity: (VALID_SEVERITIES.has(rawSeverity) ? rawSeverity : 'medium') as ScanIssue['severity'],
+                        line: rawLine,
+                        description: String(issue.description),
+                        suggestion: String(issue.suggestion),
+                        reviewedRange
+                    }
+                })
+            return { ok: true, issues }
         } catch {
             console.warn(`[Scan] Failed to parse response for ${file.name}:`, response?.slice(0, 200))
-            return []
+            return { ok: false, error: `Could not parse model review JSON for ${file.name} (response may have been truncated).` }
         }
     }
 

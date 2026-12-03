@@ -193,6 +193,8 @@ export interface ElectronAPI {
   cancelDownload: (modelId: string) => Promise<{ success: boolean; error?: string }>
   pauseDownload: (modelId: string) => Promise<any>
   resumeDownload: (modelId: string) => Promise<any>
+  listPartialDownloads?: () => Promise<Array<{ filename: string; bytesDownloaded: number; path: string }>>
+  rustCoreStatus?: () => Promise<{ available: boolean; binaryPath: string | null; running: boolean; version?: string }>
   onDownloadProgress: (callback: (progress: {
     modelId: string
     bytesDownloaded: number
@@ -245,11 +247,12 @@ export interface ElectronAPI {
     isMaximized: () => Promise<boolean>
     onMaximizedChange: (callback: (maximized: boolean) => void) => () => void
   }
-  nukeProcesses: (level: any) => Promise<{ success: boolean; message?: string }>
+  nukeProcesses: (level: any) => Promise<{ success: boolean; message?: string; error?: string; status?: 'complete' | 'partial' | 'failed'; errors?: string[] }>
   build: any
   debug: any
   safeStorage: {
     isAvailable: () => Promise<boolean>
+    getBackendStatus?: () => Promise<{ available: boolean; backend: string; isBasicText: boolean; secure: boolean }>
     set: (options: { key: string; value: string }) => Promise<{ success: boolean; encrypted?: boolean; error?: string }>
     get: (key: string) => Promise<{ success: boolean; value?: any; encrypted?: boolean; hasKey?: boolean; error?: string }>
     hasKey: (key: string) => Promise<{ success: boolean; hasKey: boolean; error?: string }>
@@ -362,6 +365,15 @@ export interface ElectronAPI {
     loadSession: (id: string) => Promise<unknown>
     saveSession: (session: unknown) => Promise<{ ok: boolean; error?: string }>
     deleteSession: (id: string) => Promise<{ ok: boolean; error?: string }>
+    runDiagnosticsCheck?: (options: { kind: 'python' | 'node' | 'tsc' | 'cargo' | 'go' | 'rustc'; file?: string; cwd?: string }) => Promise<{ ok: boolean; output: string; exitCode: number | null; error?: string }>
+  }
+  mcp?: {
+    listServers: () => Promise<Array<{ id: string; name: string; transport: 'stdio' | 'http'; enabled: boolean; connected: boolean; toolCount: number; error?: string; source?: string }>>
+    refresh: () => Promise<{ ok: boolean; servers: Array<{ id: string; name: string; transport: 'stdio' | 'http'; enabled: boolean; connected: boolean; toolCount: number; error?: string; source?: string }> }>
+    listTools: () => Promise<Array<{ serverId: string; name: string; qualifiedName: string; description: string; inputSchema: Record<string, unknown> }>>
+    callTool: (options: { serverId: string; toolName: string; arguments: Record<string, unknown> }) => Promise<{ ok: boolean; content: string; isError?: boolean; error?: string }>
+    toggleServer: (serverId: string, enabled: boolean) => Promise<{ ok: boolean; error?: string }>
+    onStatusChange: (callback: (servers: unknown[]) => void) => () => void
   }
 }
 

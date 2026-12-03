@@ -3,7 +3,7 @@
  *
  * VS Code extensions: installed ones, the marketplace, and their lifecycle.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { extensionService } from '../../services/extensions/extensionService'
 import { marketplaceService } from '../../services/extensions/marketplaceService'
 import type { ExtensionGallery, ExtensionMetadata } from '../../types/extensions'
@@ -21,6 +21,7 @@ export function useExtensions() {
     const [searching, setSearching] = useState(false)
     const [busy, setBusy] = useState<Set<string>>(new Set())
     const [error, setError] = useState<string | null>(null)
+    const searchSeqRef = useRef(0)
 
     const mark = (id: string, on: boolean) => setBusy(prev => {
         const next = new Set(prev)
@@ -52,14 +53,26 @@ export function useExtensions() {
     }, [loadInstalled])
 
     const search = useCallback(async (query: string) => {
-        if (!query.trim()) { setResults([]); return }
+        const seq = ++searchSeqRef.current
+        if (!query.trim()) {
+            setResults([])
+            setSearching(false)
+            return
+        }
         setSearching(true)
         try {
-            setResults(await extensionService.searchMarketplace({ searchText: query, pageSize: 24 }))
+            const nextResults = await extensionService.searchMarketplace({ searchText: query, pageSize: 24 })
+            if (seq === searchSeqRef.current) {
+                setResults(nextResults)
+            }
         } catch (e) {
-            setError(errorText(e, 'The marketplace search failed.'))
+            if (seq === searchSeqRef.current) {
+                setError(errorText(e, 'The marketplace search failed.'))
+            }
         } finally {
-            setSearching(false)
+            if (seq === searchSeqRef.current) {
+                setSearching(false)
+            }
         }
     }, [])
 
@@ -87,16 +100,17 @@ export function useExtensions() {
     }, [loadInstalled])
 
     const toggle = useCallback(async (id: string) => {
+        mark(id, true)
         try {
             if (active.has(id)) {
                 await extensionService.deactivateExtension(id)
             } else {
-                mark(id, true)
                 await extensionService.activateExtension(id)
             }
         } catch (e) {
-            mark(id, false)
             setError(errorText(e, "The extension couldn't be started."))
+        } finally {
+            mark(id, false)
         }
     }, [active])
 

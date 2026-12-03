@@ -7,10 +7,11 @@
 import * as fs from 'fs'
 import * as path from 'path'
 import * as os from 'os'
+import * as crypto from 'crypto'
 import { execFile } from 'child_process'
 import type { DebugConfiguration, LaunchConfiguration } from '../../../src/types/debug'
 import { parseJsonc } from '../build-tasks'
-import { findBinary } from '../code-exec/binaries'
+import { findBinary, safeEnv } from '../code-exec/binaries'
 
 function loadLaunchJson(workspacePath: string): DebugConfiguration[] {
     const file = path.join(workspacePath, '.vscode', 'launch.json')
@@ -80,10 +81,11 @@ export function resolveVariables(config: DebugConfiguration, workspacePath: stri
         pathSeparator: path.sep,
         userHome: os.homedir()
     }
+    const env = safeEnv()
     const replace = (value: unknown): unknown => {
         if (typeof value === 'string') {
             return value.replace(/\$\{([^}]+)\}/g, (match, name: string) =>
-                name.startsWith('env:') ? process.env[name.slice(4)] ?? '' : values[name] ?? match)
+                name.startsWith('env:') ? env[name.slice(4)] ?? '' : values[name] ?? match)
         }
         if (Array.isArray(value)) return value.map(replace)
         if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, replace(v)]))
@@ -99,7 +101,11 @@ const SOURCES: Record<string, 'c' | 'cpp' | 'rust'> = { '.c': 'c', '.cc': 'cpp',
  * When a native configuration points at a source file, compiles it with debug
  * information and points the configuration at the result.
  */
-export async function prepareNativeProgram(config: DebugConfiguration, onOutput: (text: string) => void): Promise<DebugConfiguration> {
+export async function prepareNativeProgram(
+    config: DebugConfiguration,
+    onOutput: (text: string) => void,
+    options?: { sessionId?: string; trackArtifact?: (filePath: string) => void }
+): Promise<DebugConfiguration> {
     const program = typeof config.program === 'string' ? config.program : ''
     const kind = SOURCES[path.extname(program).toLowerCase()]
     if (!NATIVE_TYPES.has(config.type) || !kind) return config
@@ -110,16 +116,25 @@ export async function prepareNativeProgram(config: DebugConfiguration, onOutput:
 
     const outDir = path.join(os.tmpdir(), 'kalynt-debug')
     fs.mkdirSync(outDir, { recursive: true })
-    const binary = path.join(outDir, `${path.basename(program, path.extname(program))}${process.platform === 'win32' ? '.exe' : ''}`)
+    const safeSession = (options?.sessionId ?? '').replace(/[^a-zA-Z0-9_-]/g, '_')
+    const uniqueSuffix = `${safeSession ? `${safeSession}-` : ''}${crypto.randomUUID().slice(0, 8)}`
+    const baseName = path.basename(program, path.extname(program)).replace(/[^a-zA-Z0-9._-]/g, '_')
+    const binary = path.join(outDir, `${baseName}-${uniqueSuffix}${process.platform === 'win32' ? '.exe' : ''}`)
     const args = kind === 'rust' ? ['-g', program, '-o', binary] : ['-g', '-O0', program, '-o', binary]
     onOutput(`Building ${path.basename(program)} with debug information…\n`)
 
-    await new Promise<void>((resolve, reject) => {
-        execFile(tool, args, { cwd: path.dirname(program), timeout: 120_000 }, (err, stdout, stderr) => {
-            if (stdout || stderr) onOutput(`${stdout}${stderr}`)
-            if (err) reject(new Error(`Couldn't build ${path.basename(program)}`))
-            else resolve()
+    try {
+        await new Promise<void>((resolve, reject) => {
+            execFile(tool, args, { cwd: path.dirname(program), timeout: 120_000, env: safeEnv() }, (err, stdout, stderr) => {
+                if (stdout || stderr) onOutput(`${stdout}${stderr}`)
+                if (err) reject(new Error(`Couldn't build ${path.basename(program)}`))
+                else resolve()
+            })
         })
-    })
+    } catch (error) {
+        fs.rmSync(binary, { force: true })
+        throw error
+    }
+    options?.trackArtifact?.(binary)
     return { ...config, program: binary, cwd: typeof config.cwd === 'string' ? config.cwd : path.dirname(program) }
 }

@@ -49,7 +49,7 @@ export function WorkspaceSwitcher() {
                 title="Switch workspace"
             >
                 <span className="ws-switcher__name truncate">{currentSpace.name}</span>
-                {currentFolder && <span className="ws-switcher__folder truncate">{currentFolder}</span>}
+                {currentFolder && currentFolder !== currentSpace.name && <span className="ws-switcher__folder truncate">{currentFolder}</span>}
                 <ChevronDown size={14} aria-hidden />
             </button>
 

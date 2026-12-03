@@ -11,6 +11,21 @@ import { platformApi } from './preload/platformApi'
 import { agentApi } from './preload/agentApi'
 import type { WindowControlsAPI } from './preload/types'
 
+let streamSeq = 0
+const activeStreamCleanups = new Map<string, () => void>()
+
+function nextStreamRequestId(): string {
+    try {
+        if (typeof globalThis.crypto?.randomUUID === 'function') {
+            return globalThis.crypto.randomUUID()
+        }
+    } catch {
+        // Fall through to deterministic sequence fallback.
+    }
+    streamSeq += 1
+    return `llm-${Date.now()}-${streamSeq}`
+}
+
 const windowControlsApi: WindowControlsAPI = {
     minimize: () => ipcRenderer.invoke('minimize-window'),
     maximize: () => ipcRenderer.invoke('maximize-window'),
@@ -43,6 +58,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     cancelDownload: (modelId: string) => ipcRenderer.invoke('cancel-download', modelId),
     pauseDownload: (modelId: string) => ipcRenderer.invoke('pause-download', modelId),
     resumeDownload: (modelId: string) => ipcRenderer.invoke('resume-download', modelId),
+    listPartialDownloads: () => ipcRenderer.invoke('list-partial-downloads'),
+    rustCoreStatus: () => ipcRenderer.invoke('rust-core:status'),
     onDownloadProgress: (callback: (progress: { modelId: string; bytesDownloaded: number; totalBytes: number; speed: number }) => void) => {
         const listener = (_event: IpcRendererEvent, data: { modelId: string; bytesDownloaded: number; totalBytes: number; speed: number }) => {
             callback(data)
@@ -59,23 +76,34 @@ contextBridge.exposeInMainWorld('electronAPI', {
     unloadModel: () => ipcRenderer.invoke('unload-model'),
     generateCompletion: (options: any) => ipcRenderer.invoke('generate-completion', options),
     generateCompletionStream: (options: any, onToken: (token: string) => void, onComplete: (error?: string) => void) => {
-        const requestId = Math.random().toString(36).substring(7)
+        const requestId = nextStreamRequestId()
+        let cleaned = false
+        const cleanup = () => {
+            if (cleaned) return
+            cleaned = true
+            activeStreamCleanups.delete(requestId)
+            ipcRenderer.removeListener('generate-completion-token', tokenListener)
+            ipcRenderer.removeListener('generate-completion-complete', completeListener)
+        }
         const tokenListener = (_event: IpcRendererEvent, data: { requestId: string; token: string }) => {
             if (data.requestId === requestId) onToken(data.token)
         }
         const completeListener = (_event: IpcRendererEvent, data: { requestId: string; error?: string }) => {
             if (data.requestId === requestId) {
-                ipcRenderer.removeListener('generate-completion-token', tokenListener)
-                ipcRenderer.removeListener('generate-completion-complete', completeListener)
+                cleanup()
                 onComplete(data.error)
             }
         }
+        activeStreamCleanups.set(requestId, cleanup)
         ipcRenderer.on('generate-completion-token', tokenListener)
         ipcRenderer.on('generate-completion-complete', completeListener)
         ipcRenderer.send('generate-completion-stream', { ...options, requestId })
         return requestId
     },
-    cancelGeneration: (requestId: string) => ipcRenderer.invoke('cancel-generation', requestId),
+    cancelGeneration: (requestId: string) => {
+        activeStreamCleanups.get(requestId)?.()
+        return ipcRenderer.invoke('cancel-generation', requestId)
+    },
 
     // Speculative Decoding - Draft Model
     loadDraftModel: (options: { modelId: string; path: string }) => ipcRenderer.invoke('load-draft-model', options),

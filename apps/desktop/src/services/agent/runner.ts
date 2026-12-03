@@ -15,8 +15,9 @@ import { useAgentStatusStore } from '../../stores/agentStatusStore'
 import { chat as cloudChat, AiRequestError } from './aiClient'
 import { localChat } from './localModel'
 import { AGENT_TOOLS, getTool, runTool, toolSpecs, type AgentTool, type ToolDisplay, type ToolOutcome } from './tools'
+import { loadMcpAgentTools } from './tools/mcpTools'
 import { isDangerousCommand, needsApproval, type AgentMode, type ApprovalDecision, type ApprovalMemory } from './approvals'
-import { snapshot } from './checkpoints'
+import { bindCheckpoint, snapshot } from './checkpoints'
 import { compactIfNeeded } from './compaction'
 import type { AgentSession, RunCheckpoint, ToolRecord } from './session'
 
@@ -82,9 +83,13 @@ const clipResult = (text: string) => text.length > MAX_RESULT_CHARS
 export async function runAgent(session: AgentSession, target: RunTarget, options: RunOptions): Promise<RunOutcome> {
     const { hooks, signal } = options
     const chatFn: ChatFn = target.provider === 'local' ? localChat : cloudChat
-    const tools = target.provider === 'local' ? AGENT_TOOLS.filter(t => LOCAL_TOOL_NAMES.has(t.name)) : AGENT_TOOLS
+    const mcpTools = target.provider === 'local' ? [] : await loadMcpAgentTools()
+    const baseTools = target.provider === 'local' ? AGENT_TOOLS.filter(t => LOCAL_TOOL_NAMES.has(t.name)) : AGENT_TOOLS
+    const tools = [...baseTools, ...mcpTools]
     const specs = toolSpecs(tools)
     const checkpoint: RunCheckpoint = { runId: crypto.randomUUID(), startedAt: Date.now(), files: {} }
+    const toolIds: string[] = []
+    checkpoint.toolIds = toolIds
     session.checkpoints.push(checkpoint)
     session.paused = false
     const maxSteps = options.maxSteps ?? 60
@@ -117,6 +122,22 @@ export async function runAgent(session: AgentSession, target: RunTarget, options
                     if (live.text.trim()) session.items.push({ role: 'assistant', text: live.text, toolCalls: [], provider: target.provider, model: target.model })
                     return 'stopped'
                 }
+                // Preserve streamed partial output when a stream truncates mid-response.
+                if (error instanceof AiRequestError && error.incomplete) {
+                    const partialText = error.partial?.assistant?.text || live.text
+                    if (partialText.trim()) {
+                        session.items.push({
+                            role: 'assistant',
+                            text: partialText,
+                            toolCalls: [],
+                            reasoning: error.partial?.assistant?.reasoning || live.reasoning || undefined,
+                            provider: target.provider,
+                            model: target.model
+                        })
+                        session.updatedAt = Date.now()
+                        hooks.onChange()
+                    }
+                }
                 note(session, error instanceof Error ? error.message : String(error), 'error')
                 return 'error'
             } finally {
@@ -136,6 +157,7 @@ export async function runAgent(session: AgentSession, target: RunTarget, options
                 return 'refused'
             }
             const calls = result.assistant.toolCalls
+            for (const call of calls) toolIds.push(call.id)
             if (!calls.length) {
                 if (result.stopReason === 'max_tokens') note(session, 'The reply reached the output limit and may be cut off. Ask the agent to continue.')
                 return 'done'
@@ -201,13 +223,15 @@ async function executeCalls(session: AgentSession, calls: ToolCall[], checkpoint
     const results = new Map<string, ToolOutcome>()
     let stopReason: 'stopped' | 'declined' | null = null
 
+    const takeCheckpoint = (path: string) => snapshot(checkpoint, path)
+    bindCheckpoint(takeCheckpoint, checkpoint)
     const contextFor = (call: ToolCall) => ({
         workspace: options.workspace,
         signal,
         callId: call.id,
         knownFiles: options.knownFiles,
         backgroundIds: options.backgroundIds,
-        checkpoint: (path: string) => snapshot(checkpoint, path),
+        checkpoint: takeCheckpoint,
         onOutput: (chunk: string) => hooks.onOutput(call.id, chunk),
         plan: {
             get: () => session.plan,
@@ -215,11 +239,13 @@ async function executeCalls(session: AgentSession, calls: ToolCall[], checkpoint
         }
     })
 
+    const toolByName = new Map(tools.map(t => [t.name, t]))
+
     const run = async (call: ToolCall, tool: AgentTool) => {
         const started = Date.now()
         recordTool(session, call, { status: 'running', preview: undefined }, tool, options.workspace)
         hooks.onChange()
-        const outcome = await runTool(call.name, call.arguments, contextFor(call))
+        const outcome = await runTool(call.name, call.arguments, contextFor(call), tool)
         results.set(call.id, outcome)
         recordTool(session, call, { status: outcome.isError ? 'error' : 'done', display: outcome.display, durationMs: Date.now() - started }, tool)
         hooks.onChange()
@@ -227,7 +253,7 @@ async function executeCalls(session: AgentSession, calls: ToolCall[], checkpoint
 
     for (let i = 0; i < calls.length; i++) {
         const call = calls[i]
-        const tool = getTool(call.name)
+        const tool = toolByName.get(call.name) ?? getTool(call.name)
         if (stopReason || signal.aborted) {
             stopReason ??= 'stopped'
             const text = stopReason === 'declined' ? 'Not run because the user declined an earlier action.' : 'Not run: stopped by the user.'

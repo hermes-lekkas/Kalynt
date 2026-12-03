@@ -15,23 +15,28 @@ const MonacoDiffView = lazy(() => import('./MonacoDiffView'))
 
 const BINARY_EXT = /\.(png|jpe?g|gif|ico|webp|bmp|pdf|zip|tar|gz|rar|7z|mp3|mp4|avi|mov|woff2?|ttf|otf|exe|dll|so|dylib|bin|pyc|wasm|class|jar)$/i
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/
+const COMBINED_HUNK_HEADER = /^(@{3,})\s+(?:-\d+(?:,\d+)?\s+)+\+(\d+)(?:,(\d+))?\s+\1/
 
 interface ParsedHunk {
     oldStart: number
     newStart: number
+    combined?: boolean
+    prefixWidth?: number
     lines: Array<{ kind: 'context' | 'add' | 'remove'; text: string }>
 }
 
 interface ParsedUnifiedDiff {
     binary: boolean
+    combined: boolean
     hunks: ParsedHunk[]
 }
 
-/** Linear-time, backtracking-free unified diff parser. */
+/** Linear-time, backtracking-free unified & combined (`@@@`) diff parser. */
 function parseUnifiedDiff(diff: string): ParsedUnifiedDiff {
     const hunks: ParsedHunk[] = []
     let current: ParsedHunk | null = null
     let binary = false
+    let combined = false
 
     const rawLines = diff.split('\n')
     for (let i = 0; i < rawLines.length; i++) {
@@ -42,8 +47,24 @@ function parseUnifiedDiff(diff: string): ParsedUnifiedDiff {
             binary = true
             continue
         }
-        if (line.startsWith('diff --git ')) {
+        if (line.startsWith('diff --git ') || line.startsWith('diff --cc ') || line.startsWith('diff --combined ')) {
             current = null
+            continue
+        }
+        if (line.startsWith('@@@')) {
+            const cm = COMBINED_HUNK_HEADER.exec(line)
+            if (cm) {
+                combined = true
+                const prefixWidth = Math.max(2, cm[1].length - 1)
+                current = {
+                    oldStart: Number(cm[2]),
+                    newStart: Number(cm[2]),
+                    combined: true,
+                    prefixWidth,
+                    lines: []
+                }
+                hunks.push(current)
+            }
             continue
         }
         if (line.startsWith('@@ ')) {
@@ -60,6 +81,19 @@ function parseUnifiedDiff(diff: string): ParsedUnifiedDiff {
         }
         if (!current) continue
         if (line.startsWith('\\')) continue
+        if (current.combined) {
+            const width = current.prefixWidth ?? 2
+            const prefix = line.slice(0, width)
+            const text = line.slice(width)
+            if (prefix.includes('+')) {
+                current.lines.push({ kind: 'add', text })
+            } else if (prefix.includes('-')) {
+                current.lines.push({ kind: 'remove', text })
+            } else {
+                current.lines.push({ kind: 'context', text })
+            }
+            continue
+        }
         if (line.startsWith('+')) {
             current.lines.push({ kind: 'add', text: line.slice(1) })
         } else if (line.startsWith('-')) {
@@ -69,7 +103,7 @@ function parseUnifiedDiff(diff: string): ParsedUnifiedDiff {
         }
     }
 
-    return { binary, hunks }
+    return { binary, combined, hunks }
 }
 
 /**
@@ -79,7 +113,9 @@ function parseUnifiedDiff(diff: string): ParsedUnifiedDiff {
  */
 function reconstructOriginalFromModified(modifiedContent: string, hunks: ParsedHunk[]): string | null {
     if (hunks.length === 0) return null
-    const modLines = modifiedContent.split('\n').map(l => (l.endsWith('\r') ? l.slice(0, -1) : l))
+    const modLines = modifiedContent === ''
+        ? []
+        : modifiedContent.split('\n').map(l => (l.endsWith('\r') ? l.slice(0, -1) : l))
     const origLines: string[] = []
     let cursor = 1 // 1-indexed line cursor into modLines
 
@@ -179,9 +215,10 @@ export function DiffDialog({ change, git, folder, commitDiff, canEdit: canEditPr
         }
 
         const load = async () => {
+            const baseDir = git?.repoRoot || folder
             // Untracked file: read directly from disk and preview as added content in Monaco.
             if (change && change.kind === 'untracked') {
-                const fullPath = folder ? `${folder.replace(/[\\/]+$/, '')}/${change.path.replace(/^\/+/, '')}` : change.path
+                const fullPath = baseDir ? `${baseDir.replace(/[\\/]+$/, '')}/${change.path.replace(/^\/+/, '')}` : change.path
                 const res = await window.electronAPI?.fs?.readFile?.(fullPath)
                 if (cancelled) return
                 if (!res?.success || typeof res.content !== 'string') {
@@ -204,6 +241,16 @@ export function DiffDialog({ change, git, folder, commitDiff, canEdit: canEditPr
                 return
             }
             if (!result.diff?.trim()) {
+                // Conflicted files (e.g. both-added) may yield empty git diff; compare directly with disk content.
+                if (change?.kind === 'conflicted' && baseDir) {
+                    const fullPath = `${baseDir.replace(/[\\/]+$/, '')}/${change.path.replace(/^\/+/, '')}`
+                    const disk = await window.electronAPI?.fs?.readFile?.(fullPath)
+                    if (cancelled) return
+                    if (disk?.success && typeof disk.content === 'string') {
+                        setState({ kind: 'ready', original: '', modified: disk.content })
+                        return
+                    }
+                }
                 setState({ kind: 'note', text: 'No line changes. The file mode or line endings may have changed.' })
                 return
             }
@@ -214,14 +261,23 @@ export function DiffDialog({ change, git, folder, commitDiff, canEdit: canEditPr
                 return
             }
             if (parsed.hunks.length === 0) {
+                if (change?.kind === 'conflicted' && baseDir) {
+                    const fullPath = `${baseDir.replace(/[\\/]+$/, '')}/${change.path.replace(/^\/+/, '')}`
+                    const disk = await window.electronAPI?.fs?.readFile?.(fullPath)
+                    if (cancelled) return
+                    if (disk?.success && typeof disk.content === 'string') {
+                        setState({ kind: 'ready', original: '', modified: disk.content })
+                        return
+                    }
+                }
                 setState({ kind: 'note', text: 'No line changes. The file mode or metadata changed.' })
                 return
             }
 
-            // For working-tree diffs of existing files, try full-file reverse reconstruction so
+            // For working-tree diffs of existing non-combined files, try full-file reverse reconstruction so
             // Monaco shows complete context and accurate line numbers.
-            if (change && !change.staged && change.kind !== 'deleted' && folder) {
-                const fullPath = `${folder.replace(/[\\/]+$/, '')}/${change.path.replace(/^\/+/, '')}`
+            if (change && !change.staged && change.kind !== 'deleted' && !parsed.combined && baseDir) {
+                const fullPath = `${baseDir.replace(/[\\/]+$/, '')}/${change.path.replace(/^\/+/, '')}`
                 const disk = await window.electronAPI?.fs?.readFile?.(fullPath)
                 if (cancelled) return
                 if (disk?.success && typeof disk.content === 'string') {
@@ -240,15 +296,17 @@ export function DiffDialog({ change, git, folder, commitDiff, canEdit: canEditPr
         void load()
         return () => { cancelled = true }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [change?.path, change?.staged, change?.kind, commitDiff?.hash, commitDiff?.file, folder])
+    }, [change?.path, change?.staged, change?.kind, commitDiff?.hash, commitDiff?.file, folder, git?.repoRoot])
 
     const description = commitDiff
         ? `Commit ${commitDiff.shortHash || commitDiff.hash.slice(0, 7)}${commitDiff.message ? ` — ${commitDiff.message}` : ''}`
-        : change?.kind === 'untracked'
-            ? 'Untracked file preview (not yet staged)'
-            : change?.staged
-                ? 'Staged changes compared with the last commit'
-                : 'Working changes compared with the staged version'
+        : change?.kind === 'conflicted'
+            ? 'Merge conflict — resolve conflict markers in the editor and stage the file'
+            : change?.kind === 'untracked'
+                ? 'Untracked file preview (not yet staged)'
+                : change?.staged
+                    ? 'Staged changes compared with the last commit'
+                    : 'Working changes compared with the staged version'
 
     return (
         <Dialog

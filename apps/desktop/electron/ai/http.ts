@@ -44,20 +44,30 @@ export function errorMessage(body: unknown, status: number): string {
 }
 
 const RETRYABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529])
+const CONNECT_TIMEOUT_MS = 30_000
+const STREAM_IDLE_TIMEOUT_MS = 90_000
 type RedirectMode = 'follow' | 'error' | 'manual'
 
 /** POSTs JSON and throws a ProviderError with the provider's own message on failure. */
 export async function postJson(url: string, body: unknown, headers: Record<string, string>, signal: AbortSignal, redirect: RedirectMode = 'follow'): Promise<Response> {
+    const connectController = new AbortController()
+    const connectTimer = setTimeout(() => connectController.abort(), CONNECT_TIMEOUT_MS)
+    const requestSignal = AbortSignal.any([signal, connectController.signal])
     let response: Response
     try {
         response = await fetch(url, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', ...headers },
             body: JSON.stringify(body),
-            signal, redirect
+            signal: requestSignal, redirect
         })
+        clearTimeout(connectTimer)
     } catch (error) {
+        clearTimeout(connectTimer)
         if (signal.aborted) throw error
+        if (connectController.signal.aborted) {
+            throw new ProviderError('The connection to the provider timed out. Check your network and try again.', 408, true)
+        }
         throw new ProviderError(`Couldn't reach the provider: ${error instanceof Error ? error.message : String(error)}`, undefined, true)
     }
     if (!response.ok) {
@@ -97,7 +107,11 @@ export interface SseMessage {
  * Reads a server-sent-events body. Network chunks can end mid-line or
  * mid-character, so the unfinished tail is carried into the next chunk.
  */
-export async function readSse(response: Response, onMessage: (message: SseMessage) => void): Promise<void> {
+export async function readSse(
+    response: Response,
+    onMessage: (message: SseMessage) => void,
+    idleTimeoutMs: number = STREAM_IDLE_TIMEOUT_MS
+): Promise<void> {
     if (!response.body) throw new ProviderError('The provider sent an empty response.')
     const reader = response.body.getReader()
     const decoder = new TextDecoder()
@@ -111,21 +125,39 @@ export async function readSse(response: Response, onMessage: (message: SseMessag
         data = []
     }
 
-    for (;;) {
-        const { done, value } = await reader.read()
-        buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
-        const lines = buffer.split(/\r?\n/)
-        buffer = done ? '' : lines.pop() ?? ''
-        for (const line of lines) {
-            if (line === '') dispatch()
-            else if (line.startsWith('data:')) data.push(line.slice(line.startsWith('data: ') ? 6 : 5))
-            else if (line.startsWith('event:')) event = line.slice(6).trim()
-            // Comments (":") and other fields are ignored.
+    const readChunk = (): ReturnType<typeof reader.read> => {
+        if (idleTimeoutMs <= 0) return reader.read()
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                reject(new ProviderError('The provider stream stalled without sending data. Try again.', 408, true))
+            }, idleTimeoutMs)
+            reader.read().then(
+                result => { clearTimeout(timer); resolve(result) },
+                err => { clearTimeout(timer); reject(err) }
+            )
+        })
+    }
+
+    try {
+        for (;;) {
+            const { done, value } = await readChunk()
+            buffer += done ? decoder.decode() : decoder.decode(value, { stream: true })
+            const lines = buffer.split(/\r?\n/)
+            buffer = done ? '' : lines.pop() ?? ''
+            for (const line of lines) {
+                if (line === '') dispatch()
+                else if (line.startsWith('data:')) data.push(line.slice(line.startsWith('data: ') ? 6 : 5))
+                else if (line.startsWith('event:')) event = line.slice(6).trim()
+                // Comments (":") and other fields are ignored.
+            }
+            if (done) {
+                dispatch()
+                return
+            }
         }
-        if (done) {
-            dispatch()
-            return
-        }
+    } finally {
+        await reader.cancel().catch(() => {})
+        try { reader.releaseLock() } catch { /* lock already released */ }
     }
 }
 

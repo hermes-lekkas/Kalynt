@@ -37,8 +37,20 @@ interface SafeStorageResult {
 // Trusted peers cache (verified in current session)
 const trustedPeers = new Map<string, PeerIdentity>()
 
-// Room-specific peer registries
+// Room-specific peer registries (keyed by normalized lowercase roomId)
 const roomPeers = new Map<string, Map<string, PeerIdentity>>()
+
+function normalizePeerRoomId(roomId: string): string {
+    return roomId.trim().toLowerCase()
+}
+
+function buildSignedMessageBytes(timestamp: number, peerId: string, data: Uint8Array): Uint8Array {
+    const prefix = new TextEncoder().encode(`kalynt-msg-v1:${timestamp}:${peerId}:`)
+    const combined = new Uint8Array(prefix.length + data.length)
+    combined.set(prefix, 0)
+    combined.set(data, prefix.length)
+    return combined
+}
 
 // Local key pair (generated once, persisted)
 let localKeyPair: CryptoKeyPair | null = null
@@ -376,7 +388,7 @@ export async function verifyPayloadSignature(
 }
 
 /**
- * Sign a message for broadcast
+ * Sign a message for broadcast (cryptographically binds timestamp, peerId, and data).
  */
 export async function signMessage(data: Uint8Array): Promise<SignedMessage | null> {
     if (!localKeyPair || !localPeerId) {
@@ -384,13 +396,15 @@ export async function signMessage(data: Uint8Array): Promise<SignedMessage | nul
         return null
     }
 
-    const signature = await signData(data, localKeyPair.privateKey)
+    const timestamp = Date.now()
+    const payloadToSign = buildSignedMessageBytes(timestamp, localPeerId, data)
+    const signature = await signData(payloadToSign, localKeyPair.privateKey)
 
     return {
         data: uint8ArrayToBase64(data),
         signature: uint8ArrayToBase64(signature),
         peerId: localPeerId,
-        timestamp: Date.now()
+        timestamp
     }
 }
 
@@ -406,13 +420,19 @@ export async function verifyMessage(
     const MAX_AGE_MS = 5 * 60 * 1000
     const MAX_FUTURE_SKEW_MS = 60 * 1000
     const now = Date.now()
-    if (now - timestamp > MAX_AGE_MS || timestamp - now > MAX_FUTURE_SKEW_MS) {
+    if (
+        typeof timestamp !== 'number' ||
+        !Number.isFinite(timestamp) ||
+        now - timestamp > MAX_AGE_MS ||
+        timestamp - now > MAX_FUTURE_SKEW_MS
+    ) {
         console.warn('[PeerAuth] Rejecting stale message from:', peerId.substring(0, 8))
         return { valid: false, data: null, peerId }
     }
 
-    const peerIdentity = roomId
-        ? roomPeers.get(roomId)?.get(peerId)
+    const normalizedRoomId = roomId ? normalizePeerRoomId(roomId) : undefined
+    const peerIdentity = normalizedRoomId
+        ? roomPeers.get(normalizedRoomId)?.get(peerId)
         : trustedPeers.get(peerId)
 
     if (!peerIdentity) {
@@ -424,8 +444,9 @@ export async function verifyMessage(
         const publicKey = await importPublicKey(peerIdentity.publicKey)
         const dataBytes = new Uint8Array(base64ToArrayBuffer(data))
         const signatureBytes = new Uint8Array(base64ToArrayBuffer(signature))
+        const payloadToVerify = buildSignedMessageBytes(timestamp, peerId, dataBytes)
 
-        const valid = await verifySignature(dataBytes, signatureBytes, publicKey)
+        const valid = await verifySignature(payloadToVerify, signatureBytes, publicKey)
 
         if (!valid) {
             console.warn('[PeerAuth] Invalid signature from:', peerId.substring(0, 8))
@@ -448,6 +469,7 @@ export async function registerPeer(
     publicKey: string,
     displayName?: string
 ): Promise<boolean> {
+    const normalizedRoomId = normalizePeerRoomId(roomId)
     try {
         const key = await importPublicKey(publicKey)
         const expectedPeerId = await generatePeerIdFromKey(key)
@@ -460,11 +482,11 @@ export async function registerPeer(
         return false
     }
 
-    if (!roomPeers.has(roomId)) {
-        roomPeers.set(roomId, new Map())
+    if (!roomPeers.has(normalizedRoomId)) {
+        roomPeers.set(normalizedRoomId, new Map())
     }
 
-    const existingPeer = roomPeers.get(roomId)!.get(peerId)
+    const existingPeer = roomPeers.get(normalizedRoomId)!.get(peerId)
     if (existingPeer) {
         return true
     }
@@ -477,18 +499,19 @@ export async function registerPeer(
         verified: true
     }
 
-    roomPeers.get(roomId)!.set(peerId, identity)
+    roomPeers.get(normalizedRoomId)!.set(peerId, identity)
     trustedPeers.set(peerId, identity)
 
-    console.log('[PeerAuth] Registered peer:', peerId.substring(0, 8), 'for room:', roomId.substring(0, 8))
+    console.log('[PeerAuth] Registered peer:', peerId.substring(0, 8), 'for room:', normalizedRoomId.substring(0, 8))
     return true
 }
 
 export function unregisterPeer(roomId: string, peerId: string): void {
-    roomPeers.get(roomId)?.delete(peerId)
+    const normalizedRoomId = normalizePeerRoomId(roomId)
+    roomPeers.get(normalizedRoomId)?.delete(peerId)
     let inOtherRoom = false
     for (const [rid, peers] of roomPeers) {
-        if (rid !== roomId && peers.has(peerId)) {
+        if (rid !== normalizedRoomId && peers.has(peerId)) {
             inOtherRoom = true
             break
         }
@@ -499,21 +522,22 @@ export function unregisterPeer(roomId: string, peerId: string): void {
 }
 
 export function getRoomPeers(roomId: string): PeerIdentity[] {
-    const peers = roomPeers.get(roomId)
+    const peers = roomPeers.get(normalizePeerRoomId(roomId))
     return peers ? Array.from(peers.values()) : []
 }
 
 export function isPeerTrusted(roomId: string, peerId: string): boolean {
-    return roomPeers.get(roomId)?.has(peerId) || false
+    return roomPeers.get(normalizePeerRoomId(roomId))?.has(peerId) || false
 }
 
 export function cleanupRoom(roomId: string): void {
-    const peers = roomPeers.get(roomId)
+    const normalizedRoomId = normalizePeerRoomId(roomId)
+    const peers = roomPeers.get(normalizedRoomId)
     if (peers) {
         for (const peerId of peers.keys()) {
-            unregisterPeer(roomId, peerId)
+            unregisterPeer(normalizedRoomId, peerId)
         }
-        roomPeers.delete(roomId)
+        roomPeers.delete(normalizedRoomId)
     }
 }
 

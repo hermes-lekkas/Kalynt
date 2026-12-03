@@ -28,7 +28,8 @@ export async function composeMessage(text: string, folder: string | null, spaceI
     const seen = new Set<string>()
 
     for (const match of text.matchAll(MENTION)) {
-        const path = match[2]
+        let path = match[2]
+        try { path = decodeURIComponent(path) } catch { /* keep raw */ }
         if (seen.has(path) || seen.size >= MAX_ATTACHMENTS || !fs) continue
         seen.add(path)
         const read = await fs.readFile(path).catch(() => null)

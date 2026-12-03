@@ -37,6 +37,7 @@ import { shutdownApp } from './services/shutdown'
 import { createAppWindow } from './appWindow'
 import { registerAiHandlers } from './ai'
 import { registerAgentHandlers } from './agent'
+import { registerMcpHandlers } from './agent/mcpClient'
 import { registerEditorStateHandlers } from './handlers/editor-state'
 import { sendToWindow } from './utils/window'
 
@@ -67,6 +68,12 @@ function validateDeepLink(link: string): string | null {
         // Must be kalynt:// protocol
         if (url.protocol !== 'kalynt:') {
             console.warn('[Main] Invalid deep link protocol:', url.protocol)
+            return null
+        }
+
+        // Reject embedded credentials or unexpected ports
+        if (url.username || url.password || url.port) {
+            console.warn('[Main] Invalid deep link authority components:', link)
             return null
         }
 
@@ -131,7 +138,9 @@ app.commandLine.appendSwitch('js-flags', '--expose_gc --max-old-space-size=4096'
 
 // GPU Optimization: Enable GPU compositing for smooth animations.
 // app.commandLine.appendSwitch('disable-gpu-compositing')       // Reduces GPU process memory ~50MB
-app.commandLine.appendSwitch('disable-software-rasterizer')   // Prevent fallback software renderer
+if (!process.argv.includes('--disable-gpu')) {
+    app.commandLine.appendSwitch('disable-software-rasterizer')   // Prevent fallback software renderer
+}
 // app.commandLine.appendSwitch('in-process-gpu')                // Merge GPU into main process (~80MB saved)
 app.commandLine.appendSwitch('disable-background-networking') // No idle network threads
 app.commandLine.appendSwitch('disable-breakpad')              // No crash reporter memory overhead
@@ -187,7 +196,7 @@ function ensureExtensionsDir() {
 // Register all IPC handlers
 function registerAllHandlers() {
     // App info and hardware
-    registerAppInfoHandlers(ipcMain, app, MODELS_DIR)
+    registerAppInfoHandlers(ipcMain, app, MODELS_DIR, () => currentWorkspacePath)
 
     // Performance Boot Time
     ipcMain.handle('performance:get-boot-time', () => {
@@ -261,6 +270,9 @@ function registerAllHandlers() {
 
     // Extension system
     registerExtensionHandlers()
+
+    // Native Model Context Protocol (MCP) client
+    registerMcpHandlers(() => mainWindow, () => currentWorkspacePath)
 
     // Deep links queued during cold start or macOS open-url before renderer mounted
     ipcMain.handle('deep-link:consume', () => {
