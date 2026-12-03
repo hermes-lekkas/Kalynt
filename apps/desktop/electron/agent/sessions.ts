@@ -31,10 +31,22 @@ const dir = () => path.join(app.getPath('userData'), 'agent-sessions')
 const indexPath = () => path.join(dir(), 'index.json')
 
 let indexQueue: Promise<unknown> = Promise.resolve()
+const sessionQueues = new Map<string, Promise<unknown>>()
 
 function serializeIndex<T>(fn: () => Promise<T>): Promise<T> {
     const next = indexQueue.then(fn, fn)
     indexQueue = next.catch(() => undefined)
+    return next
+}
+
+function serializeSession<T>(id: string, fn: () => Promise<T>): Promise<T> {
+    const prev = sessionQueues.get(id) ?? Promise.resolve()
+    const next = prev.then(fn, fn)
+    const tracked = next.catch(() => undefined)
+    sessionQueues.set(id, tracked)
+    void tracked.finally(() => {
+        if (sessionQueues.get(id) === tracked) sessionQueues.delete(id)
+    })
     return next
 }
 
@@ -110,11 +122,13 @@ export function registerAgentSessionHandlers(ipcMain: IpcMain): void {
     ipcMain.handle('agent:session-save', async (_event, session: SessionSummary & Record<string, unknown>) => {
         if (!session || !ID.test(String(session.id))) return { ok: false, error: 'Invalid session id.' }
         try {
-            await writeAtomicAsync(path.join(dir(), `${session.id}.json`), JSON.stringify(session))
-            const summary = toSummary(session)
-            await serializeIndex(async () => {
-                const current = await readIndexAsync()
-                await writeAtomicAsync(indexPath(), JSON.stringify([summary, ...current.filter(s => s.id !== session.id)]))
+            await serializeSession(session.id, async () => {
+                await writeAtomicAsync(path.join(dir(), `${session.id}.json`), JSON.stringify(session))
+                const summary = toSummary(session)
+                await serializeIndex(async () => {
+                    const current = await readIndexAsync()
+                    await writeAtomicAsync(indexPath(), JSON.stringify([summary, ...current.filter(s => s.id !== session.id)]))
+                })
             })
             return { ok: true }
         } catch (error) {
@@ -142,10 +156,12 @@ export function registerAgentSessionHandlers(ipcMain: IpcMain): void {
 
     ipcMain.handle('agent:session-delete', async (_event, id: string) => {
         if (!ID.test(String(id))) return { ok: false }
-        await fs.promises.rm(path.join(dir(), `${id}.json`), { force: true }).catch(() => undefined)
-        await serializeIndex(async () => {
-            const current = await readIndexAsync()
-            await writeAtomicAsync(indexPath(), JSON.stringify(current.filter(s => s.id !== id)))
+        await serializeSession(id, async () => {
+            await fs.promises.rm(path.join(dir(), `${id}.json`), { force: true }).catch(() => undefined)
+            await serializeIndex(async () => {
+                const current = await readIndexAsync()
+                await writeAtomicAsync(indexPath(), JSON.stringify(current.filter(s => s.id !== id)))
+            })
         })
         return { ok: true }
     })

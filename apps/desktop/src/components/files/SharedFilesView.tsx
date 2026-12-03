@@ -140,7 +140,7 @@ export default function SharedFilesView({ space }: { space: Space }) {
                 </div>
                 <div className="page__actions">
                     {s.isAdmin && s.files.length > 0 && <Button variant="ghost" onClick={s.clearAll}>Remove all</Button>}
-                    {s.canShare && <Button variant="primary" icon={<Upload size={14} />} loading={s.sharing} onClick={() => inputRef.current?.click()}>Share files</Button>}
+                    {s.canShare && s.files.length > 0 && <Button variant="primary" icon={<Upload size={14} />} loading={s.sharing} onClick={() => inputRef.current?.click()}>Share files</Button>}
                     <input ref={inputRef} type="file" multiple hidden onChange={e => { if (e.target.files) s.share(e.target.files); e.target.value = '' }} />
                 </div>
             </header>
@@ -173,7 +173,7 @@ export default function SharedFilesView({ space }: { space: Space }) {
                             title={s.canShare ? 'Drop files here to share them' : 'No shared files yet'}
                             description={s.canShare ? 'They are encrypted when the workspace has a room password, and never pass through a server.' : 'Your role can view and download shared files.'}
                             actions={<>
-                                {s.canShare && <Button variant="primary" onClick={() => inputRef.current?.click()}>Choose files</Button>}
+                                {s.canShare && <Button variant="primary" loading={s.sharing} onClick={() => inputRef.current?.click()}>Choose files</Button>}
                                 {s.peerCount === 0 && <Button icon={<Users size={14} />} onClick={() => openCollaboration('invite')}>Invite people</Button>}
                             </>}
                         />

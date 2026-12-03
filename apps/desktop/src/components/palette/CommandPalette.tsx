@@ -195,6 +195,7 @@ export default function CommandPalette() {
     useEffect(() => {
         if (mountedModeRef.current === paletteMode) return
         mountedModeRef.current = paletteMode
+        setThemePickerOpen(false)
         const nextPrefix = prefixForMode(paletteMode, inWorkspace)
         setQuery(prev => `${nextPrefix}${stripPrefix(prev)}`)
         requestAnimationFrame(() => {
@@ -487,10 +488,13 @@ export default function CommandPalette() {
     const onContainerKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
         if (e.key !== 'Tab' || !paletteRef.current) return
         const items = focusableWithin(paletteRef.current)
-        if (items.length === 0) return
+        if (items.length === 0) {
+            e.preventDefault()
+            return
+        }
         const first = items[0]
         const last = items[items.length - 1]
-        if (e.shiftKey && document.activeElement === first) {
+        if (e.shiftKey && (document.activeElement === first || document.activeElement === paletteRef.current)) {
             e.preventDefault()
             last.focus()
         } else if (!e.shiftKey && document.activeElement === last) {
@@ -500,10 +504,11 @@ export default function CommandPalette() {
     }
 
     const onInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-        if (e.key === 'ArrowDown') { e.preventDefault(); setActive(i => Math.min(results.length - 1, i + 1)) }
+        const maxIndex = Math.max(0, results.length - 1)
+        if (e.key === 'ArrowDown') { e.preventDefault(); setActive(i => Math.min(maxIndex, i + 1)) }
         else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(i => Math.max(0, i - 1)) }
         else if (e.key === 'Enter') { e.preventDefault(); run(results[active]) }
-        else if (e.key === 'PageDown') { e.preventDefault(); setActive(i => Math.min(results.length - 1, i + 10)) }
+        else if (e.key === 'PageDown') { e.preventDefault(); setActive(i => Math.min(maxIndex, i + 10)) }
         else if (e.key === 'PageUp') { e.preventDefault(); setActive(i => Math.max(0, i - 10)) }
     }
 
@@ -616,7 +621,7 @@ export default function CommandPalette() {
                 <footer className="palette__footer">
                     <span><Kbd>↑</Kbd><Kbd>↓</Kbd> move</span>
                     <span><Kbd>Enter</Kbd> open</span>
-                    <span><Kbd>Tab</Kbd> switch mode</span>
+                    <span><Kbd>Tab</Kbd> move focus</span>
                     <span><Kbd>Esc</Kbd> close</span>
                 </footer>
             </div>

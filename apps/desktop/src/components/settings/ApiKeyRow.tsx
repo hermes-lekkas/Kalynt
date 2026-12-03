@@ -28,6 +28,10 @@ export function ApiKeyRow({ provider, name, models, placeholder, consoleUrl }: A
     const save = async () => {
         const key = value.trim()
         if (!key) return
+        if (/[\r\n]/.test(key)) {
+            setError('API keys cannot contain line breaks. Paste the key on a single line.')
+            return
+        }
         setChecking(true)
         setError(null)
         try {

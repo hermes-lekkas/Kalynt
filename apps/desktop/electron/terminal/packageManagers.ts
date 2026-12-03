@@ -5,6 +5,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import { withManagedPath } from '../services/runtimes/manifest'
 
 export interface PackageManagerConfig {
     name: string                    // Display name (npm, pip, cargo, etc.)
@@ -278,7 +279,7 @@ export const LANGUAGE_TO_MANAGER: Record<string, string> = {
  * Get enhanced PATH with common development tool locations
  */
 export function getEnhancedPATH(): string {
-    const currentPath = process.env.PATH || ''
+    const currentPath = withManagedPath(process.env.PATH || '')
 
     if (process.platform !== 'win32') {
         return currentPath

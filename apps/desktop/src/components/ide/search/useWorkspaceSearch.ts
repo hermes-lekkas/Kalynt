@@ -11,14 +11,16 @@ import { useNotificationStore } from '../../../stores/notificationStore'
 import { confirmAction } from '../../ui'
 import { baseName, samePath } from '../languages'
 import {
-    buildPattern, extractMatchesInText, isBinaryFile, matchesInclude, preserveCase, splitList,
+    buildPattern, extractMatchesInText, isBinaryFile, matchesExclude, matchesInclude,
+    normalizeBackendGlob, preserveCase, splitList,
     type SearchMatch, type SearchOptions
 } from './searchUtils'
 
 const MAX_RESULTS = 2000
-const MAX_FILE_BYTES = 1_500_000
+const MAX_FILE_BYTES = 2_000_000
 const READ_CONCURRENCY = 16
 const HISTORY_KEY = 'kalynt-search-history'
+const REGEX_REJECTION_RE = /regex|pattern|backtrack|unsafe|complex|invalid/i
 
 function loadHistory(): string[] {
     try {
@@ -48,12 +50,7 @@ function joinUnder(root: string, relative: string): string {
 }
 
 function isExcluded(relative: string, excludes: string[]): boolean {
-    if (excludes.length === 0) return false
-    const segments = normSlash(relative).split('/')
-    for (const seg of segments) {
-        if (excludes.includes(seg)) return true
-    }
-    return matchesInclude(relative, excludes)
+    return matchesExclude(relative, excludes)
 }
 
 export interface SearchProgress {
@@ -61,6 +58,8 @@ export interface SearchProgress {
     matches: number
     files: number
     truncated: boolean
+    skippedOversize: number
+    skippedBinary: number
     done: boolean
 }
 
@@ -89,6 +88,12 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
     const signature = JSON.stringify([folder, query, options, include, exclude])
     const folderRef = useRef(folder)
     folderRef.current = folder
+    const resultsRef = useRef(results)
+    resultsRef.current = results
+    const searchingRef = useRef(searching)
+    searchingRef.current = searching
+    const replacingRef = useRef(replacing)
+    replacingRef.current = replacing
 
     useEffect(() => {
         runId.current++
@@ -96,6 +101,8 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
         setProgress(null)
         setSearching(false)
         setReplacing(false)
+        searchingRef.current = false
+        replacingRef.current = false
         lastSearch.current = null
         return () => { runId.current++ }
     }, [folder])
@@ -112,6 +119,7 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
     const stop = useCallback(() => {
         runId.current++
         setSearching(false)
+        searchingRef.current = false
         setProgress(p => (p ? { ...p, done: true } : p))
     }, [])
 
@@ -135,6 +143,7 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
         }
         setError(null)
         setSearching(true)
+        searchingRef.current = true
         setResults([])
         lastSearch.current = JSON.stringify([folder, q, options, include, exclude])
         if (runOpts?.recordHistory !== false) remember(q)
@@ -145,6 +154,8 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
         const matchedFiles = new Set<string>()
         let filesSearched = 0
         let truncated = false
+        let skippedOversize = 0
+        let skippedBinary = 0
         const api = window.electronAPI?.fs
         const agentApi = window.electronAPI?.agent
 
@@ -152,7 +163,10 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
         const findOpenBuffer = (path: string) => openFiles.find(file => samePath(file.path, path))
 
         const searchContent = (path: string, name: string, content: string) => {
-            if (content.length > MAX_FILE_BYTES) return
+            if (content.length > MAX_FILE_BYTES) {
+                skippedOversize++
+                return
+            }
             const remaining = MAX_RESULTS - found.length
             const res = extractMatchesInText(path, name, content, pattern, remaining)
             if (res.matches.length > 0) {
@@ -174,20 +188,28 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
         }
 
         // Fast main-process search (ripgrep via fs.search for literal, agent.grep for regex).
-        const runFastBackend = async (): Promise<boolean> => {
+        const runFastBackend = async (): Promise<'used' | 'unavailable' | 'rejected'> => {
             let candidateRelPaths: string[] | null = null
             let backendTruncated = false
 
             if (!options.regex && typeof api?.search === 'function') {
-                const filePattern = includes.length === 1 && !includes[0].includes('{') ? includes[0] : undefined
+                const filePattern = includes.length === 1 && !includes[0].includes('{')
+                    ? normalizeBackendGlob(includes[0])
+                    : undefined
                 const res = await api.search({
                     searchPath: folder,
                     pattern: q,
                     filePattern,
                     maxResults: MAX_RESULTS * 2
                 })
-                if (run !== runId.current) return true
-                if (!res?.success || !Array.isArray(res.results)) return false
+                if (run !== runId.current) return 'used'
+                if (!res?.success || !Array.isArray(res.results)) {
+                    if (typeof res?.error === 'string' && REGEX_REJECTION_RE.test(res.error)) {
+                        setError(res.error)
+                        return 'rejected'
+                    }
+                    return 'unavailable'
+                }
                 const seen = new Set<string>()
                 candidateRelPaths = []
                 for (const item of res.results as Array<{ file?: string }>) {
@@ -199,8 +221,10 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                     }
                 }
                 backendTruncated = !!res.truncated
+                if (typeof res.skippedOversize === 'number') skippedOversize += res.skippedOversize
+                if (typeof res.skippedBinary === 'number') skippedBinary += res.skippedBinary
             } else if (options.regex && typeof agentApi?.grep === 'function') {
-                const glob = includes.length === 1 ? includes[0] : undefined
+                const glob = includes.length === 1 ? normalizeBackendGlob(includes[0]) : undefined
                 const res = await agentApi.grep({
                     pattern: pattern.source,
                     path: folder,
@@ -209,13 +233,19 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                     maxResults: 500,
                     filesOnly: true
                 })
-                if (run !== runId.current) return true
-                if (!res?.ok || !Array.isArray(res.files)) return false
+                if (run !== runId.current) return 'used'
+                if (!res?.ok || !Array.isArray(res.files)) {
+                    if (typeof res?.error === 'string' && REGEX_REJECTION_RE.test(res.error)) {
+                        setError(res.error)
+                        return 'rejected'
+                    }
+                    return 'unavailable'
+                }
                 // If grep hit its 500-file ceiling, fall back to full walk so matches aren't missed.
-                if (res.truncated) return false
+                if (res.truncated) return 'unavailable'
                 candidateRelPaths = res.files.map(normSlash)
             } else {
-                return false
+                return 'unavailable'
             }
 
             // 1. Always search in-memory open buffers inside this folder first (handles dirty edits & unsaved matches).
@@ -224,7 +254,11 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                 if (run !== runId.current || truncated) break
                 const rel = toRelative(file.path, folder)
                 if (!rel) continue
-                if (isExcluded(rel, excludes) || isBinaryFile(file.name) || !matchesInclude(rel, includes)) continue
+                if (isExcluded(rel, excludes) || !matchesInclude(rel, includes)) continue
+                if (isBinaryFile(file.name)) {
+                    skippedBinary++
+                    continue
+                }
                 searchedOpen.add(normSlash(file.path))
                 searchContent(file.path, file.name, file.content)
                 filesSearched++
@@ -235,7 +269,11 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
             for (const rel of candidateRelPaths) {
                 if (isExcluded(rel, excludes)) continue
                 const name = baseName(rel)
-                if (isBinaryFile(name) || !matchesInclude(rel, includes)) continue
+                if (!matchesInclude(rel, includes)) continue
+                if (isBinaryFile(name)) {
+                    skippedBinary++
+                    continue
+                }
                 const fullPath = joinUnder(folder, rel)
                 if (searchedOpen.has(normSlash(fullPath)) || findOpenBuffer(fullPath)) continue
                 diskTargets.push({ path: fullPath, name })
@@ -245,7 +283,7 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                 if (run !== runId.current || truncated) break
                 const batch = diskTargets.slice(i, i + READ_CONCURRENCY)
                 const contents = await Promise.all(batch.map(t => api?.readFile(t.path)))
-                if (run !== runId.current) return true
+                if (run !== runId.current) return 'used'
                 for (let j = 0; j < batch.length; j++) {
                     if (truncated) break
                     const res = contents[j]
@@ -255,13 +293,13 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                     }
                 }
                 if (run === runId.current && diskTargets.length > READ_CONCURRENCY) {
-                    setProgress({ filesSearched, matches: found.length, files: matchedFiles.size, truncated, done: false })
+                    setProgress({ filesSearched, matches: found.length, files: matchedFiles.size, truncated, skippedOversize, skippedBinary, done: false })
                     setResults([...found])
                 }
             }
 
-            if (backendTruncated && found.length >= MAX_RESULTS) truncated = true
-            return true
+            if (backendTruncated) truncated = true
+            return 'used'
         }
 
         // Clean fallback: recursive walk over fs.readDir when main-process backend is unavailable.
@@ -273,24 +311,36 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                 if (run !== runId.current || truncated) return
                 const path = entry.path || `${dir}/${entry.name}`
                 const relative = toRelative(path, folder) ?? entry.name
-                if (excludes.length && (excludes.includes(entry.name) || matchesInclude(relative, excludes))) continue
+                if (isExcluded(relative, excludes)) continue
                 if (entry.isDirectory) {
                     await walk(path)
                     continue
                 }
-                if (isBinaryFile(entry.name) || !matchesInclude(relative, includes)) continue
+                if (!matchesInclude(relative, includes)) continue
+                if (isBinaryFile(entry.name)) {
+                    skippedBinary++
+                    continue
+                }
                 await searchDiskFile(path, entry.name)
                 filesSearched++
                 if (filesSearched % 40 === 0 && run === runId.current) {
-                    setProgress({ filesSearched, matches: found.length, files: matchedFiles.size, truncated, done: false })
+                    setProgress({ filesSearched, matches: found.length, files: matchedFiles.size, truncated, skippedOversize, skippedBinary, done: false })
                     setResults([...found])
                 }
             }
         }
 
         try {
-            const usedFast = await runFastBackend()
-            if (!usedFast && run === runId.current) {
+            const backendOutcome = await runFastBackend()
+            if (backendOutcome === 'rejected') {
+                if (run !== runId.current) return
+                setResults([])
+                setProgress(null)
+                setSearching(false)
+                searchingRef.current = false
+                return
+            }
+            if (backendOutcome === 'unavailable' && run === runId.current) {
                 await walk(folder)
             }
         } catch (e) {
@@ -298,86 +348,149 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
         }
         if (run !== runId.current) return
         setResults(found)
-        setProgress({ filesSearched, matches: found.length, files: matchedFiles.size, truncated, done: true })
+        setProgress({ filesSearched, matches: found.length, files: matchedFiles.size, truncated, skippedOversize, skippedBinary, done: true })
         setSearching(false)
+        searchingRef.current = false
     }, [query, folder, options, include, exclude, addNotification, remember])
 
-    const replaceText = useCallback((content: string, onlyAt?: SearchMatch): string | null => {
+    /**
+     * Replaces ONLY the exact non-dismissed `matches` in `content`, sorted in reverse
+     * (line DESC, column DESC) and verified line-by-line before each edit.
+     */
+    const replaceMatchesInContent = useCallback((
+        content: string,
+        matches: SearchMatch[]
+    ): { content: string; replaced: number; skipped: number } | null => {
         const pattern = buildPattern(query, options)
         if (typeof pattern === 'string') return null
         const replaceWith = (m: string) => (keepCase && !options.regex ? preserveCase(m, replacement) : replacement)
-        if (!onlyAt) {
-            return options.regex ? content.replace(pattern, replacement) : content.replace(pattern, replaceWith)
-        }
         const lines = content.split('\n')
-        const rawLine = lines[onlyAt.line - 1]
-        if (rawLine === undefined) return null
-        const hasCr = rawLine.endsWith('\r')
-        const line = hasCr ? rawLine.slice(0, -1) : rawLine
-        const start = onlyAt.column - 1
-        if (line.slice(start, start + onlyAt.matchText.length) !== onlyAt.matchText) return null
-        let updated: string
-        if (options.regex) {
-            const exact = new RegExp(pattern.source, pattern.flags.replace('g', '') + 'y')
-            exact.lastIndex = start
-            const matched = exact.exec(line)
-            if (!matched || matched[0] !== onlyAt.matchText) return null
-            exact.lastIndex = start
-            updated = line.replace(exact, replacement)
-        } else {
-            updated = line.slice(0, start) + replaceWith(onlyAt.matchText) + line.slice(start + onlyAt.matchText.length)
+
+        const ordered = [...matches].sort((a, b) => (b.line - a.line) || (b.column - a.column))
+        const seen = new Set<string>()
+        let replaced = 0
+        let skipped = 0
+
+        for (const match of ordered) {
+            const key = `${match.line}:${match.column}`
+            if (seen.has(key)) continue
+            seen.add(key)
+
+            const rawLine = lines[match.line - 1]
+            if (rawLine === undefined) {
+                skipped++
+                continue
+            }
+            const hasCr = rawLine.endsWith('\r')
+            const line = hasCr ? rawLine.slice(0, -1) : rawLine
+            const start = match.column - 1
+            if (start < 0 || line.slice(start, start + match.matchText.length) !== match.matchText) {
+                skipped++
+                continue
+            }
+
+            let updated: string
+            if (options.regex) {
+                const exact = new RegExp(pattern.source, pattern.flags.replace('g', '') + 'y')
+                exact.lastIndex = start
+                const matched = exact.exec(line)
+                if (!matched || matched[0] !== match.matchText) {
+                    skipped++
+                    continue
+                }
+                exact.lastIndex = start
+                updated = line.replace(exact, replacement)
+            } else {
+                updated = line.slice(0, start) + replaceWith(match.matchText) + line.slice(start + match.matchText.length)
+            }
+
+            lines[match.line - 1] = hasCr ? `${updated}\r` : updated
+            replaced++
         }
-        lines[onlyAt.line - 1] = hasCr ? `${updated}\r` : updated
-        return lines.join('\n')
+
+        return { content: lines.join('\n'), replaced, skipped }
     }, [query, options, replacement, keepCase])
 
     const isStale = lastSearch.current !== null && lastSearch.current !== signature
 
-    const writeReplaced = useCallback(async (path: string, onlyAt?: SearchMatch): Promise<'replaced' | 'stale' | 'unchanged'> => {
+    const writeReplacedMatches = useCallback(async (
+        path: string,
+        matches: SearchMatch[]
+    ): Promise<{ status: 'replaced' | 'stale' | 'unchanged' | 'conflict'; replaced: number; skipped: number }> => {
         const api = window.electronAPI?.fs
-        if (folderRef.current !== folder || lastSearch.current !== signature) return 'stale'
+        if (folderRef.current !== folder || lastSearch.current !== signature) {
+            return { status: 'stale', replaced: 0, skipped: matches.length }
+        }
+        if (matches.length === 0) {
+            return { status: 'unchanged', replaced: 0, skipped: 0 }
+        }
         const open = buffersRef.current?.files.find(file => samePath(file.path, path))
         const res = open ? { success: true, content: open.content } : await api?.readFile(path)
-        if (folderRef.current !== folder) return 'stale'
+        if (folderRef.current !== folder) return { status: 'stale', replaced: 0, skipped: matches.length }
         if (!res?.success || typeof res.content !== 'string') throw new Error(res?.error ?? `Could not read ${path}`)
-        const next = replaceText(res.content, onlyAt)
-        if (next === null || next === res.content) return 'unchanged'
-        if (open) {
-            buffersRef.current?.updateContent(open.path, next)
-            return 'replaced'
+        const applied = replaceMatchesInContent(res.content, matches)
+        if (!applied || applied.replaced === 0 || applied.content === res.content) {
+            return { status: 'unchanged', replaced: 0, skipped: applied?.skipped ?? matches.length }
         }
-        const write = await api?.writeFile({ path, content: next, expectedContent: res.content })
-        if (!write?.success && !write?.conflict) throw new Error(write?.error ?? `Could not save ${path}`)
-        return write?.success ? 'replaced' : 'unchanged'
-    }, [replaceText, folder, signature])
+        if (open) {
+            buffersRef.current?.updateContent(open.path, applied.content)
+            return { status: 'replaced', replaced: applied.replaced, skipped: applied.skipped }
+        }
+        const write = await api?.writeFile({ path, content: applied.content, expectedContent: res.content })
+        if (write?.conflict) {
+            return { status: 'conflict', replaced: 0, skipped: matches.length }
+        }
+        if (!write?.success) throw new Error(write?.error ?? `Could not save ${path}`)
+        return { status: 'replaced', replaced: applied.replaced, skipped: applied.skipped }
+    }, [replaceMatchesInContent, folder, signature])
 
     const replaceOne = useCallback(async (match: SearchMatch) => {
+        if (searchingRef.current || replacingRef.current) return
+        setReplacing(true)
+        replacingRef.current = true
         try {
-            const outcome = await writeReplaced(match.filePath, match)
-            if (outcome === 'replaced') {
+            const outcome = await writeReplacedMatches(match.filePath, [match])
+            if (outcome.status === 'replaced') {
                 await search(undefined, { recordHistory: false })
-            } else if (outcome === 'stale') {
+            } else if (outcome.status === 'stale') {
                 addNotification('Search criteria changed since the last search. Run search again before replacing.', 'warning')
+            } else if (outcome.status === 'conflict') {
+                addNotification('The file changed on disk since it was read. Search again before retrying.', 'warning')
             } else {
                 addNotification('That match changed since the search. Search again to refresh.', 'warning')
             }
         } catch (error) {
             addNotification(`Replacement failed: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        } finally {
+            setReplacing(false)
+            replacingRef.current = false
         }
-    }, [writeReplaced, search, addNotification])
+    }, [writeReplacedMatches, search, addNotification])
 
     const replaceInFile = useCallback(async (path: string) => {
+        if (searchingRef.current || replacingRef.current) return
         if (lastSearch.current !== signature) {
             addNotification('Search criteria changed since the last search. Run search again before replacing.', 'warning')
             return
         }
+        const fileMatches = resultsRef.current.filter(m => samePath(m.filePath, path))
+        if (fileMatches.length === 0) return
         setReplacing(true)
+        replacingRef.current = true
         try {
-            const outcome = await writeReplaced(path)
-            if (outcome === 'replaced') {
+            const outcome = await writeReplacedMatches(path, fileMatches)
+            if (outcome.status === 'replaced') {
+                if (outcome.skipped > 0) {
+                    addNotification(
+                        `Replaced ${outcome.replaced} match${outcome.replaced === 1 ? '' : 'es'}; ${outcome.skipped} skipped (changed since search).`,
+                        'warning'
+                    )
+                }
                 await search(undefined, { recordHistory: false })
-            } else if (outcome === 'stale') {
+            } else if (outcome.status === 'stale') {
                 addNotification('Search criteria changed since the last search. Run search again before replacing.', 'warning')
+            } else if (outcome.status === 'conflict') {
+                addNotification('That file changed on disk since it was read. Search again before retrying.', 'warning')
             } else {
                 addNotification('No matching text remained in that file. Search again to refresh.', 'warning')
             }
@@ -385,40 +498,73 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
             addNotification(`Replacement failed: ${error instanceof Error ? error.message : String(error)}`, 'error')
         } finally {
             setReplacing(false)
+            replacingRef.current = false
         }
-    }, [writeReplaced, search, signature, addNotification])
+    }, [writeReplacedMatches, search, signature, addNotification])
 
     const replaceAll = useCallback(async () => {
+        if (searchingRef.current || replacingRef.current) return
         if (lastSearch.current !== signature) {
             addNotification('Search criteria changed since the last search. Run search again before replacing.', 'warning')
             return
         }
-        const files = Array.from(new Set(results.map(r => r.filePath)))
+        const grouped = new Map<string, SearchMatch[]>()
+        for (const m of resultsRef.current) {
+            let list = grouped.get(m.filePath)
+            if (!list) {
+                list = []
+                grouped.set(m.filePath, list)
+            }
+            list.push(m)
+        }
+        const files = Array.from(grouped.keys())
+        const totalTargets = resultsRef.current.length
         if (files.length === 0) return
         const ok = await confirmAction({
-            title: `Replace ${results.length} matches?`,
-            message: `This changes ${files.length} file${files.length === 1 ? '' : 's'}. Open files are edited in the editor and remain unsaved. Closed files are updated on disk.`,
+            title: `Replace ${totalTargets} match${totalTargets === 1 ? '' : 'es'}?`,
+            message: `This changes ${files.length} file${files.length === 1 ? '' : 's'} (only visible, non-dismissed matches). Open files are edited in the editor and remain unsaved. Closed files are updated on disk.`,
             confirmLabel: 'Replace all',
             danger: true
         })
         if (!ok) return
+        if (searchingRef.current || replacingRef.current || lastSearch.current !== signature) return
         setReplacing(true)
-        let changed = 0
+        replacingRef.current = true
+        let changedFiles = 0
+        let totalReplaced = 0
+        let totalSkipped = 0
+        let totalConflicts = 0
         try {
-            for (const path of files) {
-                if ((await writeReplaced(path)) === 'replaced') changed++
+            for (const [path, fileMatches] of grouped.entries()) {
+                const outcome = await writeReplacedMatches(path, fileMatches)
+                if (outcome.status === 'replaced') {
+                    changedFiles++
+                    totalReplaced += outcome.replaced
+                    totalSkipped += outcome.skipped
+                } else if (outcome.status === 'conflict') {
+                    totalConflicts++
+                    totalSkipped += outcome.skipped
+                } else {
+                    totalSkipped += outcome.skipped
+                }
             }
+            const parts = [
+                `Replaced ${totalReplaced} match${totalReplaced === 1 ? '' : 'es'} in ${changedFiles} file${changedFiles === 1 ? '' : 's'}.`
+            ]
+            if (totalSkipped > 0) parts.push(`${totalSkipped} skipped.`)
+            if (totalConflicts > 0) parts.push(`${totalConflicts} conflict${totalConflicts === 1 ? '' : 's'} on disk.`)
             addNotification(
-                `Replaced matches in ${changed} file${changed === 1 ? '' : 's'}.${changed < files.length ? ' Some files changed or could not be written; search again before retrying.' : ''}`,
-                changed < files.length ? 'warning' : 'success'
+                parts.join(' '),
+                totalSkipped > 0 || totalConflicts > 0 ? 'warning' : 'success'
             )
             await search(undefined, { recordHistory: false })
         } catch (error) {
             addNotification(`Replacement failed: ${error instanceof Error ? error.message : String(error)}`, 'error')
         } finally {
             setReplacing(false)
+            replacingRef.current = false
         }
-    }, [results, writeReplaced, search, signature, addNotification])
+    }, [writeReplacedMatches, search, signature, addNotification])
 
     const dismissMatch = useCallback((target: SearchMatch) => {
         setResults(prev => {

@@ -182,6 +182,8 @@ export function loadModel(options: LoadOptions): Promise<LoadResult> {
                 console.log(`[LLM] Backend: ${llama.gpu || 'cpu'}${vram ? `, VRAM free ${(vram.free / 2 ** 30).toFixed(1)} of ${(vram.total / 2 ** 30).toFixed(1)} GiB` : ''}`)
             }
             const gpuLayers = options.gpuLayers ?? 0
+            // Snapshot free memory BEFORE loading the model so modelReq.cpuRam is not double-counted.
+            const preLoadAvailable = readMemorySnapshot().available
             model = await llama.loadModel({ modelPath: options.modelPath, gpuLayers, useMmap: options.useMemoryMapping ?? true })
 
             const tiny = /1\.5b|\b1b|0\.5b/i.test(options.modelId)
@@ -195,25 +197,24 @@ export function loadModel(options: LoadOptions): Promise<LoadResult> {
 
             const modelReq = insights.estimateModelResourceRequirements({ gpuLayers, useMmap: options.useMemoryMapping ?? true })
             let contextSize = max
-            let capped = false
             if (options.autoContextCap !== false) {
                 const reserved = Math.max(0, options.reservedMB ?? 512) * 1024 * 1024
-                const budget = Math.max(64 * 1024 * 1024, readMemorySnapshot().available - reserved)
+                const budget = Math.max(64 * 1024 * 1024, preLoadAvailable - reserved)
+                const batchForEstimate = options.batchSize || (tiny ? 64 : small ? 128 : 256)
                 const totalFor = (ctx: number) => modelReq.cpuRam + insights.estimateContextResourceRequirements({
-                    contextSize: ctx, modelGpuLayers: gpuLayers, batchSize: options.batchSize || (tiny ? 64 : small ? 128 : 256), flashAttention: useFlash
+                    contextSize: ctx, modelGpuLayers: gpuLayers, batchSize: batchForEstimate, flashAttention: useFlash
                 }).cpuRam
                 if (totalFor(minimumContext) > budget) {
                     await disposeModel()
                     const needMB = Math.round(totalFor(minimumContext) / 1048576)
-                    const freeMB = Math.round(readMemorySnapshot().available / 1048576)
+                    const freeMB = Math.round(preLoadAvailable / 1048576)
                     throw new Error(`Not enough memory for this model: it needs at least ${needMB} MB even with the smallest context, and only ${freeMB} MB is free. Close other apps or pick a smaller model.`)
                 }
                 const fit = fitContextToBudget(ctx => ({ cpuRam: insights.estimateContextResourceRequirements({
-                    contextSize: ctx, modelGpuLayers: gpuLayers, batchSize: options.batchSize || (tiny ? 64 : small ? 128 : 256), flashAttention: useFlash
+                    contextSize: ctx, modelGpuLayers: gpuLayers, batchSize: batchForEstimate, flashAttention: useFlash
                 }).cpuRam }), budget - modelReq.cpuRam, max, minimumContext)
                 contextSize = fit.contextSize
-                capped = fit.capped
-                if (capped) console.warn(`[LLM] Context capped to ${contextSize} tokens (from ${max}) to fit ${(budget / 1048576).toFixed(0)} MB of free memory`)
+                if (fit.capped) console.warn(`[LLM] Context capped to ${contextSize} tokens (from ${max}) to fit ${(budget / 1048576).toFixed(0)} MB of free memory`)
             }
 
             const base = {
@@ -222,21 +223,25 @@ export function loadModel(options: LoadOptions): Promise<LoadResult> {
                 batchSize: options.batchSize || (tiny ? 64 : small ? 128 : 256),
                 ...(options.threads && options.threads > 0 ? { threads: options.threads } : {})
             }
+            let actualFlash = useFlash
             try {
                 context = await model.createContext({ ...base, flashAttention: useFlash })
             } catch (err) {
                 if (!useFlash) throw err
                 // Some backends can't do flash attention; try once without it.
+                actualFlash = false
                 context = await model.createContext(base)
             }
             loadedModelId = options.modelId
 
+            const actualContextSize = context.contextSize
             const totalRam = modelReq.cpuRam + insights.estimateContextResourceRequirements({
-                contextSize, modelGpuLayers: gpuLayers, batchSize: base.batchSize, flashAttention: useFlash
+                contextSize: actualContextSize, modelGpuLayers: gpuLayers, batchSize: base.batchSize, flashAttention: actualFlash
             }).cpuRam
-            console.log(`[LLM] Loaded ${options.modelId}: context ${context.contextSize} tokens, ~${Math.round(totalRam / 1048576)} MB estimated`)
+            const contextCapped = actualContextSize < max
+            console.log(`[LLM] Loaded ${options.modelId}: context ${actualContextSize} tokens, ~${Math.round(totalRam / 1048576)} MB estimated`)
             memoryGuard.touch()
-            return { contextSize: context.contextSize, estimatedRamMB: Math.round(totalRam / 1048576), contextCapped: capped && contextSize < max }
+            return { contextSize: actualContextSize, estimatedRamMB: Math.round(totalRam / 1048576), contextCapped }
         } catch (err) {
             await disposeModel()
             throw explainLoadFailure(err)
@@ -287,8 +292,8 @@ export function generate(requestId: string, options: GenerateOptions, onText?: (
     active.set(requestId, controller)
     memoryGuard.touch()
     return exclusive(async () => {
-        if (!model || !context || !engine) throw new Error('No model loaded')
         if (controller.signal.aborted) return { text: '', aborted: true }
+        if (!model || !context || !engine) throw new Error('No model loaded')
         const current = model
         const stops = (options.stopSequences ?? []).filter(Boolean)
         const maxTokens = options.maxTokens && options.maxTokens > 0 ? options.maxTokens : 2048
@@ -303,7 +308,13 @@ export function generate(requestId: string, options: GenerateOptions, onText?: (
         let sequence: ReturnType<LlamaContext['getSequence']> | undefined
         generating = true
         try {
-            draftSequence = draft ? draft.context.getSequence() : undefined
+            // `true`: the template's control tokens (e.g. <|im_start|>) are real tokens, not text.
+            const input = current.tokenize(options.prompt, true)
+            if (input.length >= context.contextSize) {
+                throw new Error(`Prompt is too long for the loaded model context (${input.length} tokens vs ${context.contextSize} token context limit). Start a shorter conversation, attach fewer files, or raise the context window in Settings → Local model memory.`)
+            }
+            const canUseDraft = draft !== null && input.length < draft.context.contextSize
+            draftSequence = canUseDraft ? draft!.context.getSequence() : undefined
             const predictor = draftSequence ? new engine.DraftSequenceTokenPredictor(draftSequence) : undefined
             sequence = context.getSequence(predictor ? { tokenPredictor: predictor } : undefined)
             let grammarEvaluationState: InstanceType<Engine['LlamaGrammarEvaluationState']> | undefined
@@ -311,8 +322,6 @@ export function generate(requestId: string, options: GenerateOptions, onText?: (
                 const grammar = new engine.LlamaJsonSchemaGrammar(llama!, options.jsonSchema as any)
                 grammarEvaluationState = new engine.LlamaGrammarEvaluationState({ model: current, grammar })
             }
-            // `true`: the template's control tokens (e.g. <|im_start|>) are real tokens, not text.
-            const input = current.tokenize(options.prompt, true)
             // evaluate() takes no abort signal; leaving the loop stops generation.
             for await (const token of sequence.evaluate(input, { temperature: options.temperature, topP: options.topP, grammarEvaluationState })) {
                 if (controller.signal.aborted) { aborted = true; break }

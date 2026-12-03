@@ -4,7 +4,7 @@
  * Planning, semantic code search, diagnostics and read-only git.
  */
 import { aimeService } from '../../aimeService'
-import { checkFile } from '../diagnostics'
+import { checkFile, isProjectDiagnostic } from '../diagnostics'
 import { cleanError, fail, type AgentTool, type PlanItem, type PlanStatus } from './types'
 import { relativePath, resolvePath } from './paths'
 import { clip } from './execTools'
@@ -72,13 +72,22 @@ export const searchCodebaseTool: AgentTool = {
 export const diagnosticsTool: AgentTool = {
     name: 'get_diagnostics',
     kind: 'read',
-    description: 'Check a file for errors with its language\'s checker: the TypeScript compiler (whole project), go vet, cargo check, or a syntax check for Python, JavaScript, JSON and shell scripts. Python, JavaScript, JSON and shell files are syntax-checked automatically after each edit.',
+    description: 'Check a file for errors with its language\'s checker: the TypeScript compiler (whole project), go vet, cargo check, or a syntax check for Python, JavaScript and JSON. Python, JavaScript and JSON files are syntax-checked automatically after each edit.',
     parameters: {
         type: 'object',
         properties: { path: { type: 'string', description: 'File to check.' } },
         required: ['path']
     },
     title: (args, ws) => `Check ${relativePath(ws, resolvePath(ws, args.path))}`,
+    async preview(args, ctx) {
+        if (!ctx.workspace) return null
+        const path = resolvePath(ctx.workspace, args.path)
+        const rel = relativePath(ctx.workspace, path)
+        if (isProjectDiagnostic(path)) {
+            return { type: 'text', text: `Run the workspace project checker (tsc / go vet / cargo check) for ${rel}.` }
+        }
+        return { type: 'text', text: `Run syntax check on ${rel}.` }
+    },
     async execute(args, ctx) {
         if (!ctx.workspace) return fail('Open a folder first.')
         const path = resolvePath(ctx.workspace, args.path)

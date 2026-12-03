@@ -8,9 +8,26 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import treeKill from 'tree-kill'
-import { binaryManager } from '../../services/binary-manager'
 import { managedBinDirs, managedEnv, withManagedPath } from '../../services/runtimes/manifest'
 import { cmdCommandLine } from './cmd-escape'
+
+let cachedBinaryManager: { getBinaryPath(name: string): string | null } | null | undefined
+
+async function getBundledBinary(name: string): Promise<string | null> {
+    if (cachedBinaryManager === undefined) {
+        try {
+            const mod = await import('../../services/binary-manager')
+            cachedBinaryManager = mod.binaryManager ?? null
+        } catch {
+            cachedBinaryManager = null
+        }
+    }
+    try {
+        return cachedBinaryManager?.getBinaryPath(name) ?? null
+    } catch {
+        return null
+    }
+}
 
 const isWindows = process.platform === 'win32'
 
@@ -93,14 +110,25 @@ const COMMON_UNIX_DIRS = () => {
 /** Resolves a tool from the bundled bin folder, the project's node_modules/.bin, PATH, then common install folders. */
 export async function findBinary(name: string, workspacePath?: string | null): Promise<string | null> {
     if (!/^[a-zA-Z0-9._+-]+$/.test(name)) return null
-    const bundled = binaryManager.getBinaryPath(name)
+    const bundled = await getBundledBinary(name)
     if (bundled) return bundled
 
     const key = `${name}:${workspacePath ?? ''}`
     if (cache.has(key)) return cache.get(key)!
 
     const remember = (value: string | null) => { cache.set(key, value); return value }
-    const executable = async (p: string) => fs.promises.access(p, fs.constants.X_OK).then(() => true, () => false)
+    const executable = async (p: string): Promise<boolean> => {
+        try {
+            const stat = await fs.promises.stat(p)
+            if (!stat.isFile()) return false
+            if (!isWindows) {
+                await fs.promises.access(p, fs.constants.X_OK)
+            }
+            return true
+        } catch {
+            return false
+        }
+    }
 
     if (workspacePath) {
         const local = path.join(workspacePath, 'node_modules', '.bin', name + (isWindows ? '.cmd' : ''))

@@ -44,12 +44,16 @@ class BinaryManager {
         const fullPath = path.join(this.binDir, binaryName)
 
         if (fs.existsSync(fullPath)) {
-            // Ensure executable permissions on Unix
+            // Ensure executable permissions on Unix only if not already executable
             if (!isWin) {
                 try {
-                    fs.chmodSync(fullPath, 0o755)
-                } catch (e) {
-                    console.warn(`[BinaryManager] Failed to chmod ${name}:`, e)
+                    fs.accessSync(fullPath, fs.constants.X_OK)
+                } catch {
+                    try {
+                        fs.chmodSync(fullPath, 0o755)
+                    } catch (e) {
+                        console.warn(`[BinaryManager] Failed to chmod ${name}:`, e)
+                    }
                 }
             }
             return fullPath

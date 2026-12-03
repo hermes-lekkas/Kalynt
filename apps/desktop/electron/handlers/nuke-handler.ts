@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { ipcMain } from 'electron'
-import { stopEverything } from '../services/shutdown'
+import { stopEverythingWithDetails } from '../services/shutdown'
 
 /**
  * "Stop all processes" in Settings. Only processes Kalynt started are stopped;
@@ -10,15 +10,36 @@ import { stopEverything } from '../services/shutdown'
  */
 export function registerNukeHandlers() {
     ipcMain.handle('nuke-processes', async (_event, level: 'soft' | 'hard' | 'factory') => {
-        if (level === 'soft') return { success: true, message: 'Nothing to stop.' }
+        if (level === 'soft') {
+            return { success: true, status: 'complete' as const, errors: [], message: 'Nothing to stop.' }
+        }
         try {
-            const report = await stopEverything()
-            const total = Object.values(report).reduce((sum, n) => sum + n, 0)
-            console.log('[Stop all]', report)
-            return { success: true, report, message: total ? `Stopped ${total} process${total === 1 ? '' : 'es'}.` : 'Nothing was running.' }
+            const detailed = await stopEverythingWithDetails()
+            const total = detailed.totalStopped
+            console.log('[Stop all]', detailed)
+            const message = detailed.status === 'failed'
+                ? `Failed to stop ${detailed.failedCount} process${detailed.failedCount === 1 ? '' : 'es'}.`
+                : detailed.status === 'partial'
+                    ? `Stopped ${total} process${total === 1 ? '' : 'es'}, but ${detailed.failedCount} failed to stop.`
+                    : total
+                        ? `Stopped ${total} process${total === 1 ? '' : 'es'}.`
+                        : 'Nothing was running.'
+            return {
+                success: detailed.status !== 'failed',
+                status: detailed.status,
+                report: detailed.counts,
+                errors: detailed.errors,
+                message
+            }
         } catch (error) {
             console.error('[Stop all] Failed:', error)
-            return { success: false, message: error instanceof Error ? error.message : String(error) }
+            const errMsg = error instanceof Error ? error.message : String(error)
+            return {
+                success: false,
+                status: 'failed' as const,
+                errors: [{ subsystem: 'shutdown', error: errMsg }],
+                message: errMsg
+            }
         }
     })
 }

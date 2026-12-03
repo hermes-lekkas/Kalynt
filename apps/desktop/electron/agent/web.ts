@@ -12,7 +12,7 @@ import { isIP } from 'node:net'
 import zlib from 'node:zlib'
 import type { IpcMain } from 'electron'
 import { htmlToText, decodeEntities } from './htmlToText'
-import { resolvePublicUrl, type ResolvedPublicHost } from './netGuard'
+import { resolveApprovedUrl, resolvePublicUrl, type ResolvedPublicHost } from './netGuard'
 
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Kalynt'
 const MAX_BYTES = 5_000_000
@@ -34,10 +34,10 @@ function requestOnce(url: URL, pinned: ResolvedPublicHost, headers: Record<strin
         }
         const host = url.hostname.replace(/^\[|\]$/g, '')
         const transport = url.protocol === 'https:' ? https : http
-        const lookup = (_hostname: string, opts: unknown, cb: (...args: any[]) => void) => {
-            const callback = typeof opts === 'function' ? opts as (...args: any[]) => void : cb
+        const lookup = (_hostname: string, opts: unknown, cb: (...args: unknown[]) => void) => {
+            const callback = typeof opts === 'function' ? opts as (...args: unknown[]) => void : cb
             if (typeof opts === 'object' && opts !== null && (opts as { all?: boolean }).all) {
-                callback(null, [{ address: pinned.address, family: pinned.family }])
+                callback(null, pinned.records)
             } else {
                 callback(null, pinned.address, pinned.family)
             }
@@ -63,22 +63,47 @@ function requestOnce(url: URL, pinned: ResolvedPublicHost, headers: Record<strin
             }
 
             const encoding = String(res.headers['content-encoding'] ?? '').toLowerCase()
-            const stream: NodeJS.ReadableStream = encoding === 'gzip'
-                ? res.pipe(zlib.createGunzip())
+            const decompressor = encoding === 'gzip'
+                ? zlib.createGunzip()
                 : encoding === 'deflate'
-                    ? res.pipe(zlib.createInflate())
+                    ? zlib.createInflate()
                     : encoding === 'br'
-                        ? res.pipe(zlib.createBrotliDecompress())
-                        : res
+                        ? zlib.createBrotliDecompress()
+                        : null
+            const stream: NodeJS.ReadableStream = decompressor ? res.pipe(decompressor) : res
 
             const chunks: Buffer[] = []
             let size = 0
             let settled = false
+            const cleanupStreams = () => {
+                if (decompressor && !decompressor.destroyed) decompressor.destroy()
+                if (!res.destroyed) res.destroy()
+            }
+            const onAbort = () => {
+                if (settled) return
+                settled = true
+                cleanupStreams()
+                reject(new Error('Aborted'))
+            }
+            signal.addEventListener('abort', onAbort, { once: true })
+
             const finish = () => {
                 if (settled) return
                 settled = true
+                signal.removeEventListener('abort', onAbort)
                 resolve({ status, headers: res.headers, body: Buffer.concat(chunks) })
             }
+            const failStream = (err: Error) => {
+                if (settled) return
+                settled = true
+                signal.removeEventListener('abort', onAbort)
+                cleanupStreams()
+                reject(err)
+            }
+
+            res.on('error', failStream)
+            if (decompressor) decompressor.on('error', failStream)
+
             stream.on('data', (chunk: Buffer | string) => {
                 if (settled) return
                 const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)
@@ -86,39 +111,47 @@ function requestOnce(url: URL, pinned: ResolvedPublicHost, headers: Record<strin
                 if (size > MAX_BYTES) {
                     const remaining = MAX_BYTES - (size - buf.byteLength)
                     if (remaining > 0) chunks.push(buf.subarray(0, remaining))
-                    res.destroy()
+                    cleanupStreams()
                     finish()
                     return
                 }
                 chunks.push(buf)
             })
             stream.on('end', finish)
-            stream.on('error', err => {
-                if (settled) return
-                settled = true
-                reject(err)
-            })
         })
         req.on('error', reject)
         req.end()
     })
 }
 
+const normalizeHost = (u: URL) => u.hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '').toLowerCase()
+
 /**
  * GET with IP pinning (blocks DNS rebinding), size cap, and timeout.
- * Every hop of a redirect chain must use http/https and resolve to a public address.
+ * Public requests must resolve to public addresses on every hop (blocking
+ * public-to-private redirects). When `allowPrivate` is true (user-approved
+ * local fetch), direct access to the initially requested host is allowed while
+ * cross-host redirects still require public addresses.
  */
-async function fetchText(url: string, headers: Record<string, string> = {}): Promise<{ text: string; contentType: string; finalUrl: string }> {
+async function fetchText(
+    url: string,
+    headers: Record<string, string> = {},
+    allowPrivate = false
+): Promise<{ text: string; contentType: string; finalUrl: string }> {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS)
     try {
         let current = new URL(url)
+        const initialHost = normalizeHost(current)
         let response: PinnedResponse
         for (let hop = 0; ; hop++) {
             if (current.protocol !== 'http:' && current.protocol !== 'https:') {
                 throw new Error('Only http and https URLs can be fetched.')
             }
-            const pinned = await resolvePublicUrl(current)
+            const permitPrivateThisHop = allowPrivate && (hop === 0 || normalizeHost(current) === initialHost)
+            const pinned = permitPrivateThisHop
+                ? await resolveApprovedUrl(current)
+                : await resolvePublicUrl(current)
             response = await requestOnce(current, pinned, headers, controller.signal)
             const location = typeof response.headers.location === 'string' ? response.headers.location : undefined
             if (response.status < 300 || response.status >= 400 || !location) break
@@ -155,7 +188,9 @@ function parseDuckDuckGo(html: string): SearchResult[] {
     while ((match = linkRe.exec(html)) !== null) {
         let url = decodeEntities(match[1])
         const target = /[?&]uddg=([^&]+)/.exec(url)
-        if (target) url = decodeURIComponent(target[1])
+        if (target) {
+            try { url = decodeURIComponent(target[1]) } catch { /* keep raw URL on malformed percent encoding */ }
+        }
         if (url.startsWith('//')) url = `https:${url}`
         if (/duckduckgo\.com\/y\.js|ad_domain/.test(url)) { i++; continue }
         results.push({ title: stripTags(match[2]), url, snippet: snippets[i] ?? '' })
@@ -202,11 +237,19 @@ export async function webSearch(query: string, count = 8): Promise<SearchResult[
     return []
 }
 
-export async function webFetch(rawUrl: string, maxChars = 40_000): Promise<{ url: string; title: string; content: string; contentType: string; truncated: boolean }> {
+export async function webFetch(
+    rawUrl: string,
+    maxChars = 40_000,
+    allowPrivate = false
+): Promise<{ url: string; title: string; content: string; contentType: string; truncated: boolean }> {
     let url: URL
     try { url = new URL(rawUrl) } catch { throw new Error('That is not a valid URL.') }
     if (url.protocol !== 'http:' && url.protocol !== 'https:') throw new Error('Only http and https URLs can be fetched.')
-    const { text, contentType, finalUrl } = await fetchText(url.toString(), { Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5' })
+    const { text, contentType, finalUrl } = await fetchText(
+        url.toString(),
+        { Accept: 'text/html,application/xhtml+xml,application/json,text/plain;q=0.9,*/*;q=0.5' },
+        allowPrivate
+    )
     let title = ''
     let content = text
     if (/html|xml/.test(contentType) || /^\s*<(!doctype|html)/i.test(text)) {
@@ -236,8 +279,7 @@ export function registerAgentWebHandlers(ipcMain: IpcMain): void {
     ipcMain.handle('agent:web-fetch', async (_event, options: { url: string; maxChars?: number; allowPrivate?: boolean }) => {
         try {
             const maxChars = Math.min(Math.max(options?.maxChars ?? 40_000, 1000), 200_000)
-            // Always ignore renderer-supplied allowPrivate to prevent SSRF from untrusted IPC callers.
-            return { ok: true, ...(await webFetch(String(options?.url ?? ''), maxChars)) }
+            return { ok: true, ...(await webFetch(String(options?.url ?? ''), maxChars, Boolean(options?.allowPrivate))) }
         } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) }
         }

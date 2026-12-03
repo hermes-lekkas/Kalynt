@@ -29,7 +29,26 @@ interface Pending {
 }
 
 const HEADER = 'Content-Length:'
+const HEADER_LOWER_BYTES = Buffer.from(HEADER.toLowerCase(), 'ascii')
 const MAX_NOISE = 64 * 1024
+
+function findHeaderIndex(buf: Buffer): number {
+    const needleLen = HEADER_LOWER_BYTES.length
+    const limit = buf.length - needleLen
+    for (let i = 0; i <= limit; i++) {
+        let matched = true
+        for (let j = 0; j < needleLen; j++) {
+            let b = buf[i + j]
+            if (b >= 0x41 && b <= 0x5a) b += 0x20 // ASCII A-Z -> a-z
+            if (b !== HEADER_LOWER_BYTES[j]) {
+                matched = false
+                break
+            }
+        }
+        if (matched) return i
+    }
+    return -1
+}
 
 /**
  * Events: 'event' (DapMessage), 'request' (a reverse request from the adapter),
@@ -103,9 +122,12 @@ export class DapConnection extends EventEmitter {
     private receive(chunk: Buffer) {
         this.buffer = this.buffer.length ? Buffer.concat([this.buffer, chunk]) : chunk
         for (;;) {
-            const start = this.buffer.indexOf(HEADER)
+            const start = findHeaderIndex(this.buffer)
             if (start === -1) {
-                if (this.buffer.length > MAX_NOISE) this.flushNoise(this.buffer.length)
+                const keep = HEADER.length - 1
+                if (this.buffer.length > MAX_NOISE) {
+                    this.flushNoise(this.buffer.length - keep)
+                }
                 return
             }
             if (start > 0) this.flushNoise(start)

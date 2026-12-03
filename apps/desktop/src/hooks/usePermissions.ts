@@ -50,7 +50,7 @@ export function usePermissions(): PermissionState {
 
     useEffect(() => {
         if (!spaceId) {
-            // No reset needed as it's handled by dependencies and initializer
+            setPermissions(DEFAULT_PERMISSIONS.member)
             return
         }
 

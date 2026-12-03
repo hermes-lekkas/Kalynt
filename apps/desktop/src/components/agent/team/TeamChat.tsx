@@ -17,9 +17,10 @@ interface TeamChatProps {
     team: TeamChatApi
     files: FileItem[]
     folder: string | null
+    onOpenFolder: () => void
 }
 
-export function TeamChat({ team, files, folder }: TeamChatProps) {
+export function TeamChat({ team, files, folder, onOpenFolder }: TeamChatProps) {
     const [draft, setDraft] = useState('')
     const [replyTo, setReplyTo] = useState<TeamMessage | null>(null)
     const [retryInput, setRetryInput] = useState('')
@@ -99,6 +100,13 @@ export function TeamChat({ team, files, folder }: TeamChatProps) {
                 {renderStatusLabel()}
                 <span>{team.peerCount > 0 ? `${team.peerCount} connected` : 'Only you'}</span>
             </div>
+
+            {!folder && (
+                <div className="team-chat__folder">
+                    <span>Open your project folder to follow shared code references.</span>
+                    <Button size="sm" onClick={onOpenFolder}>Open folder</Button>
+                </div>
+            )}
 
             {showProtocolBanner && (
                 <div

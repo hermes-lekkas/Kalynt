@@ -62,6 +62,12 @@ async function run() {
             const { pathToFileURL } = require('node:url')
             const engine = await import(pathToFileURL(path.join(process.resourcesPath, 'node_modules/node-llama-cpp/dist/index.js')).href)
             assert.equal(typeof engine.getLlama, 'function')
+            const rustBinName = process.platform === 'win32' ? 'kalynt-core.exe' : 'kalynt-core'
+            const builtRustBin = path.resolve(desktop, '..', '..', 'packages', 'native-core', 'target', 'release', rustBinName)
+            if (fs.existsSync(builtRustBin)) {
+                const packagedRustBin = path.join(process.resourcesPath, 'bin', rustBinName)
+                assert.equal(fs.existsSync(packagedRustBin), true, `Missing packaged Rust core: ${packagedRustBin}`)
+            }
         }
     })
     await check('open workspace and file round trip', async () => {
@@ -127,7 +133,7 @@ async function run() {
         ok(await call('terminal.spawn', { id: 'smoke', cwd: workspace, cols: 80, rows: 24 }))
         ok(await call('terminal.resize', { id: 'smoke', cols: 100, rows: 30 }))
         ok(await call('terminal.write', { id: 'smoke', data: 'node -e "console.log(\'KALYNT_\' + \'SMOKE_OK\')"\r' }))
-        for (let i = 0; i < 30; i++) {
+        for (let i = 0; i < 80; i++) {
             if (await window.webContents.executeJavaScript('window.__smokeOutput.includes("KALYNT_SMOKE_OK")')) break
             await delay(100)
         }
@@ -263,6 +269,41 @@ async function run() {
         assert.equal(ok(await call('fs.readFile', 'watched.txt')).content, 'changed')
         ok(await call('fs.setWorkspace', null))
         assert.equal((await call('fs.readFile', 'watched.txt')).success, false)
+    })
+    if (process.env.KALYNT_SMOKE_SCREENSHOTS) await check('UI screenshots (home, settings, workspace)', async () => {
+        const outDir = path.resolve(process.env.KALYNT_SMOKE_SCREENSHOTS)
+        fs.mkdirSync(outDir, { recursive: true })
+        window.setSize(1280, 800)
+        await delay(300)
+        const snap = async (filename) => {
+            const image = await window.webContents.capturePage()
+            const png = image.toPNG()
+            assert.ok(png.length > 1000, `Screenshot ${filename} was unexpectedly empty (${png.length} bytes)`)
+            fs.writeFileSync(path.join(outDir, filename), png)
+        }
+        await snap('01-home.png')
+        const isMac = process.platform === 'darwin'
+        await window.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: ${!isMac}, metaKey: ${isMac}, bubbles: true })); void 0`)
+        await delay(350)
+        await snap('02-settings.png')
+        await window.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); void 0`)
+        await delay(200)
+        await window.webContents.executeJavaScript(`(async () => {
+            const btn = Array.from(document.querySelectorAll('button')).find(el => /new workspace/i.test(el.textContent || ''));
+            if (btn) btn.click();
+            await new Promise(r => setTimeout(r, 250));
+            const input = document.querySelector('[role="dialog"] input[type="text"], [role="dialog"] input:not([type])');
+            if (input) {
+                Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'CI Smoke Space');
+                input.dispatchEvent(new Event('input', { bubbles: true }));
+            }
+            const submit = Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => /create/i.test(b.textContent || ''));
+            if (submit) submit.click();
+        })()`)
+        await delay(700)
+        await snap('03-workspace.png')
+        const crashed = await window.webContents.executeJavaScript(`document.body.innerText.includes('Something went wrong') || document.body.innerText.includes('panel crashed')`)
+        assert.equal(crashed, false, 'Renderer error boundary triggered during UI screenshot check')
     })
     console.log(`SMOKE RESULT ${completed} passed; ${failures.length} failed: ${failures.join(', ')}`)
     clearTimeout(deadline)

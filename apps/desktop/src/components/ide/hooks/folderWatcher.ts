@@ -18,6 +18,7 @@ interface Watch {
     folder: string
     id: string
     refs: number
+    stopped: boolean
     listeners: Set<Listener>
     off?: () => void
 }
@@ -26,9 +27,9 @@ let active: Watch | null = null
 let watchSeq = 0
 
 function start(folder: string): Watch {
-    if (active && samePath(active.folder, folder)) return active
+    if (active && !active.stopped && samePath(active.folder, folder)) return active
     if (active) stop(active)
-    const watch: Watch = { folder, id: `kalynt-watch-${++watchSeq}-${Date.now()}`, refs: 0, listeners: new Set() }
+    const watch: Watch = { folder, id: `kalynt-watch-${++watchSeq}-${Date.now()}`, refs: 0, stopped: false, listeners: new Set() }
     const api = window.electronAPI
     api?.fs?.watchDir?.({ id: watch.id, dirPath: folder })
     const off = api?.fs?.onChange?.((data: { id: string; event: string; path: string }) => {
@@ -41,7 +42,10 @@ function start(folder: string): Watch {
 }
 
 function stop(watch: Watch) {
+    if (watch.stopped) return
+    watch.stopped = true
     watch.off?.()
+    watch.off = undefined
     window.electronAPI?.fs?.unwatchDir?.(watch.id)
     if (active === watch) active = null
 }

@@ -7,7 +7,7 @@
 import { useEffect, useMemo } from 'react'
 import type { IDECommand } from '../../../types/ide'
 import { useCommandStore } from '../../../stores/commandStore'
-import { useLayoutStore } from '../../../stores/layoutStore'
+import { rightPanelVisible, sidebarVisible, useLayoutStore } from '../../../stores/layoutStore'
 import type { OpenFilesApi } from './useOpenFiles'
 import type { RunnerApi } from './useRunner'
 
@@ -72,7 +72,7 @@ export function useIdeCommands(actions: IdeActions) {
             { id: 'file.openFolder', title: folder ? 'Change folder…' : 'Open folder…', shortcut: 'Ctrl+O', category: 'file', icon: 'FolderOpen', action: actions.openFolder },
             !!folder && { id: 'file.closeFolder', title: 'Close folder', category: 'file', icon: 'FolderX', action: actions.closeFolder },
 
-            { id: 'view.sidebar', title: 'Toggle side bar', shortcut: 'Ctrl+B', category: 'view', icon: 'PanelLeft', action: () => layout().setSidebarOpen(!layout().sidebarOpen) },
+            { id: 'view.sidebar', title: 'Toggle side bar', shortcut: 'Ctrl+B', category: 'view', icon: 'PanelLeft', action: () => layout().setSidebarOpen(!sidebarVisible(layout())) },
             { id: 'view.explorer', title: 'Show explorer', shortcut: 'Ctrl+Shift+E', category: 'view', icon: 'Files', action: () => layout().showSidePanel('files') },
             { id: 'view.search', title: 'Search in files', shortcut: 'Ctrl+Shift+F', category: 'view', icon: 'Search', action: focusWorkspaceSearch },
             { id: 'view.replace', title: 'Replace in files', shortcut: 'Ctrl+Shift+H', category: 'view', icon: 'Replace', action: focusWorkspaceReplace },
@@ -81,7 +81,7 @@ export function useIdeCommands(actions: IdeActions) {
             { id: 'view.outline', title: 'Show outline', shortcut: 'Ctrl+Shift+O', category: 'view', icon: 'ListTree', action: () => layout().showSidePanel('outline') },
             { id: 'view.problems', title: 'Show problems', shortcut: 'Ctrl+Shift+M', category: 'view', icon: 'AlertTriangle', action: openProblemsPanel },
             { id: 'view.terminal', title: 'Toggle terminal', shortcut: 'Ctrl+`', category: 'view', icon: 'TerminalSquare', action: () => layout().setBottomOpen(!layout().bottomOpen) },
-            { id: 'view.agent', title: 'Toggle agent panel', shortcut: 'Ctrl+Shift+A', category: 'view', icon: 'PanelRight', action: () => layout().setRightOpen(!layout().rightOpen) },
+            { id: 'view.agent', title: 'Toggle agent panel', shortcut: 'Ctrl+Shift+A', category: 'view', icon: 'PanelRight', action: () => layout().setRightOpen(!rightPanelVisible(layout())) },
             { id: 'view.team', title: 'Show team chat', category: 'view', icon: 'MessagesSquare', action: () => layout().showRightTab('team') },
             (files.files.length > 0 || splitEditor) && {
                 id: 'view.split',

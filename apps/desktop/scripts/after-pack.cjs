@@ -48,21 +48,46 @@ exports.default = async function afterPack(context) {
     const engineDir = resolvePackageDir(ENGINE, desktopDir)
     if (!engineDir) throw new Error(`[after-pack] ${ENGINE} is not installed`)
 
-    // Packages are copied to the same relative place they have under the
-    // root node_modules, so nested copies (a/node_modules/b) keep resolving.
+    // Anchor at the outermost node_modules containing the engine (or repo root)
+    // so both hoisted and workspace-local transitive dependencies copy cleanly.
     const rootModules = path.dirname(engineDir)
+    const repoRootModules = path.resolve(desktopDir, '..', '..', 'node_modules')
     const target = path.join(context.packager.getResourcesDir(context.appOutDir), 'node_modules')
 
     let copied = 0
     for (const dir of dependencyClosure(engineDir)) {
-        const relative = path.relative(rootModules, dir)
+        let relative = path.relative(rootModules, dir)
+        if (relative.startsWith('..') && fs.existsSync(repoRootModules)) {
+            const alt = path.relative(repoRootModules, dir)
+            if (!alt.startsWith('..')) relative = alt
+        }
         // extraResources already copied these two (with the native binaries).
         if (relative === ENGINE || relative.startsWith(`${ENGINE}${path.sep}`) || relative.startsWith(`@node-llama-cpp${path.sep}`)) continue
-        if (relative.startsWith('..')) throw new Error(`[after-pack] ${dir} is outside ${rootModules}`)
+        if (relative.startsWith('..')) {
+            const marker = `${path.sep}node_modules${path.sep}`
+            const idx = dir.lastIndexOf(marker)
+            if (idx === -1) throw new Error(`[after-pack] ${dir} is outside ${rootModules}`)
+            relative = dir.slice(idx + marker.length)
+        }
         const dest = path.join(target, relative)
         if (fs.existsSync(dest)) continue
         fs.cpSync(dir, dest, { recursive: true, dereference: true })
         copied++
     }
     console.log(`  • after-pack      copied ${copied} ${ENGINE} dependencies into resources/node_modules`)
+
+    // Bundle the compiled Rust native-core daemon into resources/bin/ when built.
+    const isWin = context.electronPlatformName === 'win32'
+    const rustBinName = isWin ? 'kalynt-core.exe' : 'kalynt-core'
+    const rustBinSrc = path.resolve(desktopDir, '..', '..', 'packages', 'native-core', 'target', 'release', rustBinName)
+    if (fs.existsSync(rustBinSrc)) {
+        const binDir = path.join(context.packager.getResourcesDir(context.appOutDir), 'bin')
+        fs.mkdirSync(binDir, { recursive: true })
+        const rustBinDest = path.join(binDir, rustBinName)
+        fs.copyFileSync(rustBinSrc, rustBinDest)
+        if (!isWin) fs.chmodSync(rustBinDest, 0o755)
+        console.log(`  • after-pack      bundled Rust native core into resources/bin/${rustBinName}`)
+    } else {
+        console.log(`  • after-pack      Rust native core binary not found at ${rustBinSrc}; packaged app will use JS fallback`)
+    }
 }

@@ -8,17 +8,24 @@
 import type { FileSystemItem } from '../../../vite-env'
 import { useNotificationStore } from '../../../stores/notificationStore'
 import { confirmAction, promptText } from '../../ui'
-import { baseName, dirName } from '../languages'
-import { isBinaryFile } from '../search/searchUtils'
+import { baseName, dirName, normalizePath } from '../languages'
+
+export const PATH_RENAMED_EVENT = 'kalynt-path-renamed'
 
 const notify = (message: string, type: 'success' | 'error' | 'info' = 'info') =>
     useNotificationStore.getState().addNotification(message, type)
+
+function notifyPathRenamed(from: string, to: string) {
+    if (typeof window !== 'undefined') {
+        window.dispatchEvent(new CustomEvent(PATH_RENAMED_EVENT, { detail: { from, to } }))
+    }
+}
 
 export function validateName(name: string): string | null {
     const trimmed = name.trim()
     if (!trimmed) return 'Enter a name.'
     if (/[\\/:*?"<>|]/.test(trimmed)) return 'Names can’t contain \\ / : * ? " < > or |.'
-    if (trimmed === '.' || trimmed === '..' || trimmed.includes('..')) return 'Names can’t contain "..".'
+    if (trimmed === '.' || trimmed === '..') return 'Names can’t be "." or "..".'
     if (trimmed.length > 255) return 'That name is too long.'
     return null
 }
@@ -120,6 +127,7 @@ export async function renameEntryDirect(path: string, rawName: string): Promise<
         notify(`Couldn't rename ${current}: ${result?.error || 'unknown error'}`, 'error')
         return null
     }
+    notifyPathRenamed(path, to)
     return { from: path, to }
 }
 
@@ -158,10 +166,11 @@ export async function deleteEntry(path: string, isDirectory: boolean): Promise<b
 }
 
 export async function moveEntryDirect(source: string, targetDir: string, confirm = false): Promise<{ from: string; to: string } | null> {
-    const src = source.replace(/\\/g, '/')
-    const dest = targetDir.replace(/\\/g, '/')
-    const name = baseName(src)
-    if (src === dest || dirName(src) === dest) return null
+    const src = normalizePath(source).replace(/\/+$/, '')
+    const dest = normalizePath(targetDir).replace(/\/+$/, '')
+    const srcDir = normalizePath(dirName(source)).replace(/\/+$/, '')
+    const name = baseName(source)
+    if (src === dest || srcDir === dest) return null
     if (dest.startsWith(src + '/')) {
         notify('A folder can’t be moved into itself.', 'error')
         return null
@@ -169,17 +178,18 @@ export async function moveEntryDirect(source: string, targetDir: string, confirm
     if (confirm) {
         const ok = await confirmAction({
             title: `Move ${name}?`,
-            message: `Move it into ${baseName(dest) || dest}.`,
+            message: `Move it into ${baseName(targetDir) || targetDir}.`,
             confirmLabel: 'Move'
         })
         if (!ok) return null
     }
-    const to = join(dest, name)
+    const to = join(targetDir.replace(/\\/g, '/'), name)
     const result = await window.electronAPI?.fs?.rename({ oldPath: source, newPath: to })
     if (!result?.success) {
         notify(`Couldn't move ${name}: ${result?.error || 'unknown error'}`, 'error')
         return null
     }
+    notifyPathRenamed(source, to)
     return { from: source, to }
 }
 
@@ -189,7 +199,7 @@ export async function moveEntry(source: string, targetDir: string): Promise<{ fr
 
 async function copyFileContent(src: string, dest: string): Promise<boolean> {
     const api = window.electronAPI?.fs
-    if (isBinaryFile(baseName(src)) && typeof api?.readBinaryFile === 'function') {
+    if (typeof api?.readBinaryFile === 'function') {
         const bin = await api.readBinaryFile(src)
         if (!bin?.success || !bin.content) return false
         const bytes = bin.content instanceof Uint8Array ? bin.content : new Uint8Array(bin.content)
@@ -202,17 +212,34 @@ async function copyFileContent(src: string, dest: string): Promise<boolean> {
     return !!write?.success
 }
 
-async function copyDirectoryRecursive(src: string, dest: string): Promise<boolean> {
+const MAX_COPY_DEPTH = 64
+
+async function copyDirectoryRecursive(
+    src: string,
+    dest: string,
+    visited: Set<string> = new Set(),
+    depth = 0
+): Promise<boolean> {
+    if (depth > MAX_COPY_DEPTH) return false
+    const normSrc = normalizePath(src).replace(/\/+$/, '')
+    const normDest = normalizePath(dest).replace(/\/+$/, '')
+    if (visited.has(normSrc) || normDest === normSrc || normDest.startsWith(normSrc + '/')) return false
+    visited.add(normSrc)
+
     const api = window.electronAPI?.fs
+    const stat = await api?.stat?.(src)
+    if (stat?.isSymbolicLink) return false
+
     const created = await api?.createDir(dest)
     if (!created?.success) return false
     const listing = await api?.readDir(src)
-    if (!listing?.success || !Array.isArray(listing.items)) return true
-    for (const entry of listing.items as FileSystemItem[]) {
+    if (!listing?.success || !Array.isArray(listing.items)) return false
+    for (const entry of listing.items as Array<FileSystemItem & { isSymbolicLink?: boolean }>) {
+        if (entry.isSymbolicLink) continue
         const childSrc = entry.path || join(src, entry.name)
         const childDest = join(dest, entry.name)
         if (entry.isDirectory) {
-            if (!(await copyDirectoryRecursive(childSrc, childDest))) return false
+            if (!(await copyDirectoryRecursive(childSrc, childDest, visited, depth + 1))) return false
         } else {
             if (!(await copyFileContent(childSrc, childDest))) return false
         }
@@ -222,15 +249,23 @@ async function copyDirectoryRecursive(src: string, dest: string): Promise<boolea
 
 /** Copies a file or directory into `targetDir`, generating a unique copy name on collision. */
 export async function copyEntry(source: string, targetDir: string, isDirectory: boolean): Promise<string | null> {
-    const src = source.replace(/\\/g, '/')
+    const src = normalizePath(source).replace(/\/+$/, '')
+    const destNorm = normalizePath(targetDir).replace(/\/+$/, '')
     const destDir = targetDir.replace(/\\/g, '/')
-    const name = baseName(src)
-    if (isDirectory && (destDir === src || destDir.startsWith(src + '/'))) {
+    const name = baseName(source)
+    if (isDirectory && (destNorm === src || destNorm.startsWith(src + '/'))) {
         notify('A folder can’t be copied into itself.', 'error')
         return null
     }
     const dest = await uniqueCopyPath(destDir, name, isDirectory)
-    const ok = isDirectory ? await copyDirectoryRecursive(source, dest) : await copyFileContent(source, dest)
+    const api = window.electronAPI?.fs
+    let ok = false
+    if (typeof api?.copyPath === 'function') {
+        const res = await api.copyPath({ source, destination: dest, overwrite: false })
+        ok = !!res?.success
+    } else {
+        ok = isDirectory ? await copyDirectoryRecursive(source, dest) : await copyFileContent(source, dest)
+    }
     if (!ok) {
         notify(`Couldn't copy ${name}.`, 'error')
         return null

@@ -42,13 +42,26 @@ export function globToRegExp(glob: string): RegExp {
     return new RegExp(glob.includes('/') ? `^${re}$` : `(?:^|/)${re}$`, 'i')
 }
 
-function gitFiles(root: string): Promise<string[] | null> {
+function runGitLsFiles(root: string, args: string[]): Promise<string[] | null> {
     return new Promise(resolve => {
-        execFile('git', ['ls-files', '-co', '--exclude-standard', '-z'], { cwd: root, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
+        execFile('git', ['ls-files', ...args], { cwd: root, maxBuffer: 64 * 1024 * 1024, windowsHide: true }, (error, stdout) => {
             if (error) return resolve(null)
             resolve(stdout.split('\0').filter(Boolean))
         })
     })
+}
+
+async function gitFiles(root: string): Promise<string[] | null> {
+    // `--recurse-submodules` cannot be combined with `-o` in git; run tracked
+    // (with submodule recursion and fallback) and untracked separately.
+    let tracked = await runGitLsFiles(root, ['--recurse-submodules', '-z'])
+    if (tracked === null) {
+        tracked = await runGitLsFiles(root, ['-c', '-z'])
+        if (tracked === null) return null
+    }
+    const untracked = await runGitLsFiles(root, ['-o', '--exclude-standard', '-z'])
+    if (!untracked?.length) return tracked
+    return [...new Set([...tracked, ...untracked])]
 }
 
 async function walkFiles(root: string): Promise<string[]> {
@@ -83,14 +96,20 @@ function isUnsafeRegex(pattern: string): boolean {
     const stack: Array<{ hasQuantifier: boolean; hasAlternation: boolean }> = []
     let inClass = false
     let quantifiers = 0
+    let wildcardQuantifiers = 0
+    let consecutiveWildcards = 0
+    let justOpenedGroup = false
     for (let i = 0; i < pattern.length; i++) {
         const ch = pattern[i]
+        const wasGroupOpen = justOpenedGroup
+        justOpenedGroup = false
         if (ch === '\\') {
             const next = pattern[i + 1]
             if (next && next >= '1' && next <= '9') {
                 // Backreference inside/followed by repetition can backtrack exponentially.
                 if (stack.length > 0 || /[+*?{]/.test(pattern[i + 2] ?? '')) return true
             }
+            consecutiveWildcards = 0
             i++
             continue
         }
@@ -98,13 +117,15 @@ function isUnsafeRegex(pattern: string): boolean {
             if (ch === ']') inClass = false
             continue
         }
-        if (ch === '[') { inClass = true; continue }
+        if (ch === '[') { inClass = true; consecutiveWildcards = 0; continue }
         if (ch === '(') {
             stack.push({ hasQuantifier: false, hasAlternation: false })
+            justOpenedGroup = true
             continue
         }
         if (ch === '|') {
             if (stack.length) stack[stack.length - 1].hasAlternation = true
+            consecutiveWildcards = 0
             continue
         }
         if (ch === ')') {
@@ -118,11 +139,23 @@ function isUnsafeRegex(pattern: string): boolean {
             }
             continue
         }
-        if (ch === '+' || ch === '*' || ch === '{') {
-            quantifiers++
-            if (quantifiers > 24) return true
-            if (stack.length) stack[stack.length - 1].hasQuantifier = true
+        if (ch === '.' && (pattern[i + 1] === '*' || pattern[i + 1] === '+' || pattern[i + 1] === '{')) {
+            wildcardQuantifiers++
+            consecutiveWildcards++
+            if (consecutiveWildcards > 2 || wildcardQuantifiers > 4) return true
+            continue
         }
+        if (ch === '+' || ch === '*' || ch === '{' || (ch === '?' && !wasGroupOpen)) {
+            const prev = pattern[i - 1]
+            const isLazyModifier = ch === '?' && (prev === '+' || prev === '*' || prev === '?' || prev === '}')
+            if (!isLazyModifier) {
+                quantifiers++
+                if (quantifiers > 24) return true
+            }
+            if (stack.length) stack[stack.length - 1].hasQuantifier = true
+            continue
+        }
+        if (ch !== '}') consecutiveWildcards = 0
     }
     return false
 }
@@ -161,10 +194,23 @@ function resolveBase(workspace: string | null, target?: string): { root: string;
     return { root: path.resolve(workspace), base }
 }
 
-async function byRecency(root: string, files: string[]): Promise<string[]> {
-    const stats = await Promise.all(files.map(async f => {
-        try { return [f, (await fs.promises.stat(path.join(root, f))).mtimeMs] as const } catch { return [f, 0] as const }
-    }))
+async function byRecency(root: string, realRoot: string, files: string[]): Promise<string[]> {
+    const stats: Array<readonly [string, number]> = []
+    for (let i = 0; i < files.length; i += STAT_BATCH_SIZE) {
+        const batch = files.slice(i, i + STAT_BATCH_SIZE)
+        const batchStats = await Promise.all(batch.map(async f => {
+            try {
+                const full = path.join(root, f)
+                const realFull = await fs.promises.realpath(full)
+                if (!isInsideReal(realRoot, realFull)) return null
+                const st = await fs.promises.stat(realFull)
+                return [f, st.mtimeMs] as const
+            } catch {
+                return null
+            }
+        }))
+        for (const item of batchStats) if (item !== null) stats.push(item)
+    }
     return stats.sort((a, b) => b[1] - a[1]).map(([f]) => f)
 }
 
@@ -172,13 +218,15 @@ export function registerAgentFileHandlers(ipcMain: IpcMain, getWorkspace: () => 
     ipcMain.handle('agent:glob', async (_event, options: { pattern: string; path?: string; limit?: number }) => {
         try {
             const { root, base } = resolveBase(getWorkspace(), options?.path)
+            const realRoot = await fs.promises.realpath(root)
             const pattern = String(options?.pattern ?? '').trim() || '**/*'
             const re = globToRegExp(pattern)
             const relBase = path.relative(root, base).split(path.sep).join('/')
             const matched = (await listFiles(root, base)).filter(f => re.test(relBase ? f.slice(relBase.length + 1) : f) || re.test(f))
-            const limit = Math.min(options?.limit ?? 200, 1000)
-            const sorted = await byRecency(root, matched.slice(0, 5000))
-            return { ok: true, files: sorted.slice(0, limit), total: matched.length, truncated: matched.length > limit }
+            const rawLimit = Number(options?.limit)
+            const limit = Math.min(Math.max(1, Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 200), 1000)
+            const sorted = await byRecency(root, realRoot, matched.slice(0, 5000))
+            return { ok: true, files: sorted.slice(0, limit), total: sorted.length, truncated: sorted.length > limit }
         } catch (error) {
             return { ok: false, error: error instanceof Error ? error.message : String(error) }
         }
@@ -201,7 +249,8 @@ export function registerAgentFileHandlers(ipcMain: IpcMain, getWorkspace: () => 
             const realRoot = await fs.promises.realpath(root)
             const fileFilter = options?.glob ? globToRegExp(options.glob) : null
             const context = Math.min(Math.max(options?.context ?? 0, 0), 5)
-            const maxResults = Math.min(options?.maxResults ?? 100, 500)
+            const rawMax = Number(options?.maxResults)
+            const maxResults = Math.min(Math.max(1, Number.isFinite(rawMax) ? Math.trunc(rawMax) : 100), 500)
             const files = (await listFiles(root, base)).filter(f => !BINARY.test(f) && (!fileFilter || fileFilter.test(f)))
             const matches: Array<{ file: string; line: number; text: string; before?: string[]; after?: string[] }> = []
             const matchedFiles: string[] = []

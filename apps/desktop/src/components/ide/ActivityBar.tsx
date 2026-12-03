@@ -3,7 +3,7 @@
  */
 import { useEffect } from 'react'
 import { Bug, Files, GitBranch, ListTree, PanelBottom, PanelRight, Search } from 'lucide-react'
-import { useLayoutStore, type SidePanel } from '../../stores/layoutStore'
+import { rightPanelVisible, sidebarVisible, useLayoutStore, type SidePanel } from '../../stores/layoutStore'
 import { formatShortcut } from '../../stores/commandStore'
 import { IconButton } from '../ui'
 import { useActiveRunnerStore } from './hooks/useRunner'
@@ -22,7 +22,9 @@ export interface ActivityBarProps {
 }
 
 export function ActivityBar({ gitChanges, debugActive }: ActivityBarProps) {
-    const { sidebarOpen, sidePanel, toggleSidePanel, showSidePanel, bottomOpen, setBottomOpen, rightOpen, setRightOpen } = useLayoutStore()
+    const { sidePanel, toggleSidePanel, showSidePanel, bottomOpen, setBottomOpen, setRightOpen } = useLayoutStore()
+    const sidebarOpen = useLayoutStore(sidebarVisible)
+    const rightOpen = useLayoutStore(rightPanelVisible)
     const runner = useActiveRunnerStore(s => s.runner)
 
     const isDebugging = debugActive ?? runner?.isDebugging ?? false
@@ -70,7 +72,7 @@ export function ActivityBar({ gitChanges, debugActive }: ActivityBarProps) {
                 />
                 <IconButton
                     className="activity-bar__btn"
-                    label={rightOpen ? 'Hide agent panel' : 'Show agent panel'}
+                    label={rightOpen ? 'Hide Agent and Team' : 'Show Agent and Team'}
                     shortcut={formatShortcut('Ctrl+Shift+A')}
                     icon={<PanelRight size={18} strokeWidth={1.6} />}
                     active={rightOpen}

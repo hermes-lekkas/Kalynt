@@ -41,7 +41,7 @@ function TaskCard({ task, onOpen, draggable }: { task: Task; onOpen: () => void;
 
 export default function TaskBoard({ space }: { space: Space }) {
     const { tasks, peerCount, save, move, remove, breakdown, canBreakdown } = useTasks(space.id)
-    const { canManageTasks } = usePermissions()
+    const { canManageTasks, canUseAgent, isBanned } = usePermissions()
     const [editing, setEditing] = useState<{ task: Task; isNew: boolean } | null>(null)
     const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null)
     const [query, setQuery] = useState('')
@@ -53,6 +53,19 @@ export default function TaskBoard({ space }: { space: Space }) {
             .filter(t => t.status === c.id)
             .sort((a, b) => PRIORITY_RANK[a.priority] - PRIORITY_RANK[b.priority] || b.createdAt - a.createdAt)])) as Record<TaskStatus, Task[]>
     }, [tasks, query])
+
+    if (isBanned) {
+        return (
+            <div className="page">
+                <header className="page__header">
+                    <div className="page__titles">
+                        <h1 className="page__title">Tasks</h1>
+                        <p className="page__subtitle">Access to tasks in {space.name} has been restricted.</p>
+                    </div>
+                </header>
+            </div>
+        )
+    }
 
     const drop = (e: DragEvent, status: TaskStatus) => {
         e.preventDefault()
@@ -108,7 +121,7 @@ export default function TaskBoard({ space }: { space: Space }) {
                     task={editing.task}
                     isNew={editing.isNew}
                     readOnly={!canManageTasks}
-                    canBreakdown={canBreakdown}
+                    canBreakdown={canBreakdown && canUseAgent}
                     onBreakdown={breakdown}
                     onSave={task => { save(task); setEditing(null) }}
                     onDelete={() => { remove(editing.task.id); setEditing(null) }}

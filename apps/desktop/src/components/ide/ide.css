@@ -16,6 +16,7 @@
 }
 
 .ide__main {
+    position: relative;
     flex: 1;
     min-height: 0;
     min-width: 0;
@@ -37,10 +38,13 @@
 /* Reconciled with LAYOUT_LIMITS in layoutStore.ts */
 .ide__side {
     min-width: 180px;
+    max-width: calc((100% - 484px) * .40);
+    background: var(--sidebar);
 }
 
 .ide__right {
     min-width: 280px;
+    max-width: calc((100% - 484px) * .60);
 }
 
 .ide__center {
@@ -51,6 +55,50 @@
     flex-direction: column;
     background: var(--bg);
     overflow: hidden;
+}
+
+.ide__editor-content {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    min-height: 0;
+}
+
+.ide__editor-content[hidden] { display: none; }
+
+.ide--compact .activity-bar {
+    position: relative;
+    z-index: 3;
+}
+
+.ide--compact .ide__side,
+.ide--compact .ide__right {
+    position: absolute;
+    z-index: 2;
+    top: 0;
+    bottom: 0;
+    max-width: calc(100% - var(--activitybar-w) - 24px);
+    box-shadow: var(--shadow-pop);
+}
+
+.ide--compact .bottom-panel { max-height: 38vh; }
+
+.ide--compact .ide__side {
+    left: var(--activitybar-w);
+    border-right: 1px solid var(--line);
+}
+
+.ide--compact .ide__right {
+    right: 0;
+    border-left: 1px solid var(--line);
+}
+
+.ide__drawer-backdrop {
+    position: absolute;
+    z-index: 1;
+    inset: 0 0 0 var(--activitybar-w);
+    background: var(--scrim);
 }
 
 .ide__switching {

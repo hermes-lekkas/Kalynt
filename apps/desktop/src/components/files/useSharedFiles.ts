@@ -47,6 +47,7 @@ export function useSharedFiles(spaceId: string) {
     }, [peerCount, spaceId, doc, isBanned])
 
     const share = useCallback(async (list: FileList | File[]) => {
+        if (!canManageFiles || isBanned) return
         const items = Array.from(list)
         if (items.length === 0) return
         setSharing(true)
@@ -71,7 +72,7 @@ export function useSharedFiles(spaceId: string) {
                 connectedCount > 0 ? 'success' : 'info'
             )
         }
-    }, [userName, addNotification, spaceId])
+    }, [canManageFiles, isBanned, userName, addNotification, spaceId])
 
     const download = useCallback(async (file: SharedFile) => {
         setDownloading(file.id)
@@ -95,9 +96,10 @@ export function useSharedFiles(spaceId: string) {
     }, [isAdmin, addNotification])
 
     const clearAll = useCallback(async () => {
+        if (!isAdmin || isBanned) return
         const ok = await confirmAction({ title: 'Remove every shared file?', message: 'All files are removed for everyone in the workspace.', confirmLabel: 'Remove all', danger: true })
-        if (ok && fileTransferService.clearAllFiles()) setFiles([])
-    }, [])
+        if (ok && fileTransferService.clearAllFiles(isAdmin)) setFiles([])
+    }, [isAdmin, isBanned])
 
     return {
         files, peers, peerCount: Math.max(peerCount, peers.length), encrypted, authInfo,

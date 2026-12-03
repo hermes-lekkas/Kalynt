@@ -23,6 +23,8 @@ import {
     debugAdapterConfigurations,
     resolvePythonExecutable
 } from './languageConfigs'
+import { findBinary, wrapWindowsCommand } from '../handlers/code-exec/binaries'
+import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { DebugAdapterGateway } from './debugGateway'
 import type { LanguageServerConfig, DebugAdapterConfig } from './languageConfigs'
 import type { DebugStartOptions } from './debugGateway'
@@ -125,6 +127,7 @@ export interface LanguageSession {
 
 export class LanguageRuntimeGateway extends EventEmitter {
     private readonly languageServers = new Map<string, LanguageSession>()
+    private readonly pendingStarts = new Map<string, Promise<{ success: boolean; sessionId?: string; error?: string; actionableHint?: string }>>()
     private readonly languageConfigs: Map<string, LanguageServerConfig>
     private readonly debug: DebugAdapterGateway
 
@@ -176,6 +179,39 @@ export class LanguageRuntimeGateway extends EventEmitter {
             }
         }
 
+        const startKey = `${options.languageId}::${path.resolve(options.workspacePath)}`
+        const existingStart = this.pendingStarts.get(startKey)
+        if (existingStart) {
+            return existingStart
+        }
+
+        const startPromise = this.startLanguageServerInternal(options, config, sessionId)
+            .finally(() => {
+                if (this.pendingStarts.get(startKey) === startPromise) {
+                    this.pendingStarts.delete(startKey)
+                }
+            })
+        this.pendingStarts.set(startKey, startPromise)
+        return startPromise
+    }
+
+    private async startLanguageServerInternal(
+        options: {
+            sessionId?: string
+            languageId: string
+            workspacePath: string
+            rootUri?: string
+            initializationOptions?: object
+            options?: {
+                rootUri?: string
+                initializationOptions?: object
+                timeoutMs?: number
+            }
+            timeoutMs?: number
+        },
+        config: LanguageServerConfig,
+        sessionId: string
+    ): Promise<{ success: boolean; sessionId?: string; error?: string; actionableHint?: string }> {
         let resolvedCommand = config.command
         const resolvedArgs = config.args || []
         if (options.languageId === 'python' && (resolvedCommand === 'python' || resolvedCommand === 'python3')) {
@@ -197,6 +233,16 @@ export class LanguageRuntimeGateway extends EventEmitter {
                 return { success: false, error: detail.error, actionableHint: detail.actionableHint }
             }
             resolvedCommand = discovered
+        } else if (
+            resolvedCommand &&
+            !path.isAbsolute(resolvedCommand) &&
+            !resolvedCommand.includes(path.sep) &&
+            !resolvedCommand.includes('/')
+        ) {
+            const discovered = await findBinary(resolvedCommand, options.workspacePath)
+            if (discovered) {
+                resolvedCommand = discovered
+            }
         }
 
         let serverProcess: import('node:child_process').ChildProcess | null = null
@@ -204,9 +250,20 @@ export class LanguageRuntimeGateway extends EventEmitter {
         let startupStderr = ''
 
         try {
-            serverProcess = spawn(resolvedCommand, resolvedArgs, {
+            const wrapped = wrapWindowsCommand(resolvedCommand, resolvedArgs)
+            const basePath = config.env?.PATH ?? process.env.PATH ?? ''
+            const env: NodeJS.ProcessEnv = {
+                ...process.env,
+                ...managedEnv(),
+                ...config.env,
+                PATH: withManagedPath(basePath)
+            }
+            serverProcess = spawn(wrapped.command, wrapped.args, {
                 cwd: options.workspacePath,
-                env: { ...process.env, ...config.env },
+                env,
+                shell: false,
+                windowsHide: true,
+                windowsVerbatimArguments: wrapped.windowsVerbatimArguments,
                 stdio: ['pipe', 'pipe', 'pipe']
             })
 
@@ -309,6 +366,11 @@ export class LanguageRuntimeGateway extends EventEmitter {
                 })
             })
 
+            // Handle common server->client capability & progress requests cleanly without errors.
+            connection.onRequest('client/registerCapability', () => null)
+            connection.onRequest('client/unregisterCapability', () => null)
+            connection.onRequest('window/workDoneProgress/create', () => null)
+
             serverProcess.on('error', (error) => {
                 console.error(`[LanguageGateway] Process error for ${options.languageId}:`, error)
                 session.status = 'error'
@@ -342,22 +404,22 @@ export class LanguageRuntimeGateway extends EventEmitter {
                 processId: process.pid,
                 capabilities: {
                     textDocument: {
-                        synchronization: { dynamicRegistration: true, didSave: true },
-                        completion: { dynamicRegistration: true, completionItem: { snippetSupport: true } },
-                        hover: { dynamicRegistration: true },
-                        definition: { dynamicRegistration: true },
-                        references: { dynamicRegistration: true },
-                        documentSymbol: { dynamicRegistration: true },
-                        codeAction: { dynamicRegistration: true },
-                        formatting: { dynamicRegistration: true },
-                        rangeFormatting: { dynamicRegistration: true },
-                        rename: { dynamicRegistration: true },
+                        synchronization: { dynamicRegistration: false, didSave: true },
+                        completion: { dynamicRegistration: false, completionItem: { snippetSupport: true } },
+                        hover: { dynamicRegistration: false },
+                        definition: { dynamicRegistration: false },
+                        references: { dynamicRegistration: false },
+                        documentSymbol: { dynamicRegistration: false },
+                        codeAction: { dynamicRegistration: false },
+                        formatting: { dynamicRegistration: false },
+                        rangeFormatting: { dynamicRegistration: false },
+                        rename: { dynamicRegistration: false },
                         publishDiagnostics: { relatedInformation: true }
                     },
                     workspace: {
                         workspaceFolders: true,
-                        applyEdit: true,
-                        didChangeConfiguration: { dynamicRegistration: true }
+                        applyEdit: false,
+                        didChangeConfiguration: { dynamicRegistration: false }
                     }
                 },
                 rootUri,
@@ -588,6 +650,7 @@ export class LanguageRuntimeGateway extends EventEmitter {
         await Promise.all(stopPromises)
 
         this.languageServers.clear()
+        this.pendingStarts.clear()
         this.removeAllListeners()
     }
 }

@@ -5,27 +5,81 @@
  * Content-Security-Policy applied to every response, and RAM-saving
  * lifecycle hooks.
  */
-import { BrowserWindow, session } from 'electron'
+import { BrowserWindow, session, shell } from 'electron'
 import type { BrowserWindow as BrowserWindowType } from 'electron'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { sendToWindow } from './utils/window'
 
 // VITE_DEV_SERVER_URL
 export const VITE_DEV_SERVER_URL = process.env['VITE_DEV_SERVER_URL']
 
-// Register the CSP header hook once on the default session (not per window).
+const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['https:', 'http:', 'mailto:'])
+const ALLOWED_PERMISSIONS = new Set([
+    'clipboard-read',
+    'clipboard-sanitized-write',
+    'notifications',
+    'media',
+    'fullscreen'
+])
+
+function isAllowedExternalUrl(raw: string): string | null {
+    const trimmed = raw.trim()
+    if (!trimmed) return null
+    try {
+        const parsed = new URL(trimmed)
+        if (!ALLOWED_EXTERNAL_PROTOCOLS.has(parsed.protocol)) return null
+        if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && !parsed.hostname) return null
+        return parsed.toString()
+    } catch {
+        return null
+    }
+}
+
+function isAllowedAppNavigation(targetUrl: string): boolean {
+    try {
+        const parsed = new URL(targetUrl)
+        if (VITE_DEV_SERVER_URL) {
+            const devOrigin = new URL(VITE_DEV_SERVER_URL).origin
+            return parsed.origin === devOrigin
+        }
+        if (parsed.protocol !== 'file:') return false
+        const targetFile = path.resolve(fileURLToPath(parsed))
+        const expectedIndex = path.resolve(__dirname, '../dist/index.html')
+        if (process.platform === 'win32') {
+            return targetFile.toLowerCase() === expectedIndex.toLowerCase()
+        }
+        return targetFile === expectedIndex
+    } catch {
+        return false
+    }
+}
+
+// Register the CSP header hook and permission handler once on the default session (not per window).
 let cspRegistered = false
 
 function ensureCspHeaders() {
     if (cspRegistered) return
     cspRegistered = true
 
-    // SECURITY FIX: Add Content Security Policy headers
+    session.defaultSession.setPermissionRequestHandler((_webContents, permission, callback) => {
+        callback(ALLOWED_PERMISSIONS.has(permission))
+    })
+
+    // SECURITY FIX: Add Content Security Policy headers (deduplicating any existing CSP headers)
     // HIGH-003: Strengthened CSP with additional directives
     session.defaultSession.webRequest.onHeadersReceived((details, callback) => {
+        const cleanedHeaders: Record<string, string[]> = {}
+        if (details.responseHeaders) {
+            for (const [key, value] of Object.entries(details.responseHeaders)) {
+                if (key.toLowerCase() !== 'content-security-policy') {
+                    cleanedHeaders[key] = value
+                }
+            }
+        }
         callback({
             responseHeaders: {
-                ...details.responseHeaders,
+                ...cleanedHeaders,
                 'Content-Security-Policy': [
                     "default-src 'self';" +
                     // Monaco and the bundler need eval; React DevTools runs on 8097 in development.
@@ -74,8 +128,34 @@ export function createAppWindow(): BrowserWindowType {
             backgroundThrottling: true,  // RAM: Throttle timers/requestAnimationFrame when hidden
         },
         transparent: false,
-        backgroundColor: '#17161d',
+        backgroundColor: '#20251e',
         show: false
+    })
+
+    win.webContents.setWindowOpenHandler(({ url }) => {
+        const safeUrl = isAllowedExternalUrl(url)
+        if (safeUrl) {
+            void shell.openExternal(safeUrl).catch(err => {
+                console.warn('[AppWindow] Failed to open external URL:', err)
+            })
+        } else {
+            console.warn('[AppWindow] Blocked window.open for disallowed URL:', String(url).slice(0, 120))
+        }
+        return { action: 'deny' }
+    })
+
+    win.webContents.on('will-navigate', (event, url) => {
+        if (!isAllowedAppNavigation(url)) {
+            event.preventDefault()
+            console.warn('[AppWindow] Blocked will-navigate away from app origin:', String(url).slice(0, 120))
+        }
+    })
+
+    win.webContents.on('will-redirect', (event, url) => {
+        if (!isAllowedAppNavigation(url)) {
+            event.preventDefault()
+            console.warn('[AppWindow] Blocked will-redirect away from app origin:', String(url).slice(0, 120))
+        }
     })
 
     const emitMaximized = () => {

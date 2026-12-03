@@ -80,8 +80,28 @@ interface SignalingConnLike {
     connected?: boolean
     connect?: () => void
     send?: (msg: Record<string, unknown>) => void
+    emit?: (event: string, args: unknown[]) => void
     on?: (event: string, listener: (msg: Record<string, unknown>) => void) => void
     off?: (event: string, listener: (msg: Record<string, unknown>) => void) => void
+}
+
+interface WebrtcConnLike {
+    destroy?: () => void
+    peer?: {
+        on?: (event: string, listener: (...args: unknown[]) => void) => void
+        off?: (event: string, listener: (...args: unknown[]) => void) => void
+        destroy?: () => void
+    }
+}
+
+interface ProviderInternalLike {
+    signalingConns?: SignalingConnLike[]
+    key?: PromiseLike<CryptoKey | null> | null
+    room?: {
+        peerId?: string
+        webrtcConns?: Map<string, WebrtcConnLike>
+        _bcSubscriber?: (data: ArrayBuffer) => Promise<void> | void
+    } | null
 }
 
 function readVarUint(bytes: Uint8Array, state: { pos: number }): number {
@@ -200,8 +220,9 @@ function buildIceServers(turnOverride?: Partial<TurnSettings>): RTCIceServer[] {
             credential: customTurnCredential
         })
         if (!customTurnUrl.includes('transport=tcp')) {
+            const sep = customTurnUrl.includes('?') ? '&' : '?'
             servers.push({
-                urls: `${customTurnUrl}?transport=tcp`,
+                urls: `${customTurnUrl}${sep}transport=tcp`,
                 username: customTurnUsername,
                 credential: customTurnCredential
             })
@@ -357,7 +378,11 @@ class P2PService {
     }> = new Map()
     private statsCleanups: Map<string, () => void> = new Map()
     private providerCleanups: Map<string, () => void> = new Map()
+    private signalingAuthCleanups: Map<string, () => void> = new Map()
     private roomAuthStates: Map<string, RoomAuthInfo> = new Map()
+    private pendingTeardown: Map<string, Promise<void>> = new Map()
+    private patchedSignalingConns: WeakSet<object> = new WeakSet()
+    private unhandledRejectionHandler: ((event: PromiseRejectionEvent) => void) | null = null
 
     // Bounded signaling retry tracking per room
     private retryAttempts: Map<string, number> = new Map()
@@ -375,6 +400,20 @@ class P2PService {
         const maybeTimer = this.cleanupIntervalId as unknown as { unref?: () => void }
         maybeTimer.unref?.()
 
+        // Guard against unhandled WebCrypto OperationError rejections emitted internally by y-webrtc
+        // when encrypted signaling or BroadcastChannel frames arrive with a mismatched room password.
+        if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+            this.unhandledRejectionHandler = (event: PromiseRejectionEvent) => {
+                if (this.providers.size === 0) return
+                const reason = event.reason as { name?: unknown } | null | undefined
+                if (reason && typeof reason === 'object' && reason.name === 'OperationError') {
+                    event.preventDefault()
+                    logger.p2p.debug('Caught expected WebCrypto OperationError from y-webrtc decrypt')
+                }
+            }
+            window.addEventListener('unhandledrejection', this.unhandledRejectionHandler)
+        }
+
         // Hydrate / migrate TURN credentials from safeStorage in background
         this.loadTurnSettings().catch(() => undefined)
     }
@@ -385,6 +424,14 @@ class P2PService {
         if (this.cleanupIntervalId) {
             clearInterval(this.cleanupIntervalId)
             this.cleanupIntervalId = null
+        }
+        if (
+            typeof window !== 'undefined' &&
+            typeof window.removeEventListener === 'function' &&
+            this.unhandledRejectionHandler
+        ) {
+            window.removeEventListener('unhandledrejection', this.unhandledRejectionHandler)
+            this.unhandledRejectionHandler = null
         }
         this.disconnectAll()
         this.rateLimiter.clear()
@@ -603,7 +650,7 @@ class P2PService {
             this.retryAttempts.set(roomId, attempt + 1)
             console.log(`[P2P] No peers connected yet, refreshing signaling... (${attempt + 1}/${maxRetries})`)
 
-            this.refreshSignalingOnly(provider, roomName)
+            this.refreshSignalingOnly(roomId, provider, roomName)
 
             if (attempt + 1 < maxRetries) {
                 this.scheduleSignalingRetry(roomId, provider, roomName)
@@ -615,16 +662,251 @@ class P2PService {
         this.retryTimers.set(roomId, timer)
     }
 
-    private refreshSignalingOnly(provider: WebrtcProvider, roomName: string): void {
-        try {
-            const internal = provider as unknown as {
-                signalingConns?: SignalingConnLike[]
-                room?: { peerId?: string } | null
+    private patchProviderDecryptGuards(provider: WebrtcProvider): void {
+        const internal = provider as unknown as ProviderInternalLike
+
+        // Wrap BroadcastChannel decrypt subscriber once y-webrtc creates the Room instance
+        if (internal.key) {
+            void Promise.resolve(internal.key).then(() => {
+                const room = internal.room
+                if (room && typeof room._bcSubscriber === 'function') {
+                    const orig = room._bcSubscriber
+                    room._bcSubscriber = (data: ArrayBuffer) => {
+                        try {
+                            const res = orig(data)
+                            if (res && typeof (res as Promise<void>).catch === 'function') {
+                                return (res as Promise<void>).catch(() => undefined)
+                            }
+                            return res
+                        } catch {
+                            return undefined
+                        }
+                    }
+                }
+            }, () => undefined)
+        }
+
+        // Patch signalingConns emit('message', ...) once per connection to pre-filter
+        // undecryptable publish frames before y-webrtc's unguarded decryptJson().then() runs.
+        if (Array.isArray(internal.signalingConns)) {
+            for (const conn of internal.signalingConns) {
+                if (!conn || typeof conn !== 'object' || typeof conn.emit !== 'function') continue
+                if (this.patchedSignalingConns.has(conn)) continue
+                this.patchedSignalingConns.add(conn)
+
+                const origEmit = conn.emit.bind(conn)
+                conn.emit = (event: string, args: unknown[]) => {
+                    if (event === 'message' && Array.isArray(args) && args.length > 0) {
+                        const msg = args[0] as Record<string, unknown> | undefined
+                        if (msg?.type === 'publish' && typeof msg.topic === 'string' && typeof msg.data === 'string') {
+                            const topicKey = msg.topic.startsWith('kalynt-') ? normalizeRoomId(msg.topic.slice('kalynt-'.length)) : null
+                            const activeProvider = topicKey ? this.providers.get(topicKey) : undefined
+                            const activeInternal = activeProvider as unknown as ProviderInternalLike | undefined
+                            if (topicKey && activeProvider && this.roomPasswords.get(topicKey) && activeInternal?.key) {
+                                const payloadStr = msg.data
+                                void Promise.resolve(activeInternal.key).then(async cryptoKey => {
+                                    if (!cryptoKey || this.providers.get(topicKey) !== activeProvider) return
+                                    const ok = await canDecryptYWebrtcPayload(payloadStr, cryptoKey)
+                                    if (ok) {
+                                        origEmit(event, args)
+                                    } else {
+                                        // Notify auth failure listeners safely without letting y-webrtc throw OperationError
+                                        this.handleSignalingDecryptFailure(topicKey, activeProvider)
+                                    }
+                                }, () => undefined)
+                                return
+                            }
+                        }
+                    }
+                    origEmit(event, args)
+                }
             }
+        }
+    }
+
+    private signalingFailureTrackers: Map<string, {
+        failures: number
+        graceTimer: ReturnType<typeof setTimeout> | null
+    }> = new Map()
+
+    private resetSignalingFailureTracker(key: string): void {
+        const tracker = this.signalingFailureTrackers.get(key)
+        if (tracker?.graceTimer) {
+            clearTimeout(tracker.graceTimer)
+        }
+        this.signalingFailureTrackers.delete(key)
+    }
+
+    private handleSignalingDecryptFailure(key: string, provider: WebrtcProvider, customReason?: string): void {
+        if (this.providers.get(key) !== provider || this.getPeerCount(key) > 0) {
+            this.resetSignalingFailureTracker(key)
+            return
+        }
+
+        let tracker = this.signalingFailureTrackers.get(key)
+        if (!tracker) {
+            tracker = { failures: 0, graceTimer: null }
+            this.signalingFailureTrackers.set(key, tracker)
+        }
+        tracker.failures += 1
+
+        const reason = customReason || 'Incorrect room password. Check the password and try again.'
+
+        // Require repeated failures (>= 2) OR a grace window (600ms) with 0 valid peers
+        // so a single stray/spoofed public signaling frame cannot immediately fail a valid join.
+        if (tracker.failures >= 2) {
+            if (tracker.graceTimer) {
+                clearTimeout(tracker.graceTimer)
+                tracker.graceTimer = null
+            }
+            this.setRoomAuthInfo(key, {
+                status: 'auth-failed',
+                incompatiblePeers: 0,
+                reason
+            })
+            return
+        }
+
+        if (!tracker.graceTimer) {
+            tracker.graceTimer = setTimeout(() => {
+                const current = this.signalingFailureTrackers.get(key)
+                if (current) current.graceTimer = null
+                if (this.providers.get(key) !== provider || this.getPeerCount(key) > 0) return
+                this.setRoomAuthInfo(key, {
+                    status: 'auth-failed',
+                    incompatiblePeers: 0,
+                    reason
+                })
+            }, 600)
+            const maybeTimer = tracker.graceTimer as unknown as { unref?: () => void }
+            maybeTimer.unref?.()
+        }
+    }
+
+    private attachSignalingAuthListeners(
+        key: string,
+        roomName: string,
+        provider: WebrtcProvider,
+        connectionPassword: string | undefined
+    ): () => void {
+        const prev = this.signalingAuthCleanups.get(key)
+        if (prev) {
+            prev()
+            this.signalingAuthCleanups.delete(key)
+        }
+
+        this.patchProviderDecryptGuards(provider)
+
+        const signalingUnsubs: Array<() => void> = []
+        const internal = provider as unknown as ProviderInternalLike
+        let passwordReqCount = 0
+        let passwordReqTimer: ReturnType<typeof setTimeout> | null = null
+
+        const clearPasswordReqTimer = () => {
+            if (passwordReqTimer) {
+                clearTimeout(passwordReqTimer)
+                passwordReqTimer = null
+            }
+        }
+
+        if (Array.isArray(internal.signalingConns)) {
+            for (const conn of internal.signalingConns) {
+                if (typeof conn?.on !== 'function') continue
+                const onMessage = (msg: Record<string, unknown>) => {
+                    if (this.providers.get(key) !== provider) return
+                    if (msg?.type !== 'publish' || msg?.topic !== roomName) return
+                    const data = msg.data
+                    if (!connectionPassword) {
+                        if (typeof data === 'string') {
+                            passwordReqCount += 1
+                            const markRequired = () => {
+                                if (this.providers.get(key) !== provider || this.getPeerCount(key) > 0) return
+                                this.setRoomAuthInfo(key, {
+                                    status: 'password-required',
+                                    incompatiblePeers: 0,
+                                    reason: 'This workspace requires a room password.'
+                                })
+                            }
+                            if (passwordReqCount >= 2) {
+                                clearPasswordReqTimer()
+                                markRequired()
+                            } else if (!passwordReqTimer) {
+                                passwordReqTimer = setTimeout(() => {
+                                    passwordReqTimer = null
+                                    markRequired()
+                                }, 600)
+                                const maybeTimer = passwordReqTimer as unknown as { unref?: () => void }
+                                maybeTimer.unref?.()
+                            }
+                        } else if (data && typeof data === 'object') {
+                            passwordReqCount = 0
+                            clearPasswordReqTimer()
+                        }
+                        return
+                    }
+                    if (typeof data === 'string' && internal.key) {
+                        void Promise.resolve(internal.key).then(async cryptoKey => {
+                            if (!cryptoKey || this.providers.get(key) !== provider) return
+                            const ok = await canDecryptYWebrtcPayload(data, cryptoKey)
+                            if (ok) {
+                                this.resetSignalingFailureTracker(key)
+                            } else {
+                                this.handleSignalingDecryptFailure(key, provider)
+                            }
+                        })
+                    } else if (data && typeof data === 'object' && (data as { type?: string }).type === 'announce') {
+                        this.handleSignalingDecryptFailure(
+                            key,
+                            provider,
+                            'Online peers are not using a room password.'
+                        )
+                    }
+                }
+                conn.on('message', onMessage)
+                signalingUnsubs.push(() => conn.off?.('message', onMessage))
+            }
+        }
+
+        const cleanup = () => {
+            clearPasswordReqTimer()
+            this.resetSignalingFailureTracker(key)
+            for (const off of signalingUnsubs) {
+                try { off() } catch { /* ignore */ }
+            }
+        }
+
+        this.signalingAuthCleanups.set(key, cleanup)
+        return cleanup
+    }
+
+    private disconnectOffendingPeer(roomId: string, peerId: string): void {
+        const key = normalizeRoomId(roomId)
+        const provider = this.providers.get(key)
+        if (!provider) return
+        const internal = provider as unknown as ProviderInternalLike
+        const webrtcConns = internal.room?.webrtcConns
+        const conn = webrtcConns?.get(peerId)
+        if (conn) {
+            try {
+                conn.destroy?.()
+                conn.peer?.destroy?.()
+            } catch {
+                // Ignore teardown error on offending connection
+            }
+            webrtcConns?.delete(peerId)
+            logger.p2p.warn('Disconnected rate-limited peer connection:', { peerId, roomId: key })
+        }
+    }
+
+    private refreshSignalingOnly(roomId: string, provider: WebrtcProvider, roomName: string): void {
+        const key = normalizeRoomId(roomId)
+        try {
+            const internal = provider as unknown as ProviderInternalLike
             const conns = internal.signalingConns
 
             if (!Array.isArray(conns) || conns.length === 0) {
                 provider.connect()
+                this.attachSignalingAuthListeners(key, roomName, provider, this.roomPasswords.get(key))
                 return
             }
 
@@ -644,6 +926,9 @@ class P2PService {
                 internal.signalingConns = []
                 provider.connect()
             }
+
+            // Always re-attach signaling auth listeners after signaling reconnect/refresh
+            this.attachSignalingAuthListeners(key, roomName, provider, this.roomPasswords.get(key))
         } catch (err) {
             console.warn(`[P2P] Signaling refresh failed for ${roomName}:`, err)
         }
@@ -652,10 +937,26 @@ class P2PService {
     connect(roomId: string, doc: Y.Doc, password?: string): WebrtcProvider | null {
         const key = normalizeRoomId(roomId)
         if (this.providers.has(key)) {
-            if (password !== undefined) {
+            const existing = this.providers.get(key)!
+            const existingPassword = this.roomPasswords.get(key)
+            // If called with a different password than the active provider, reconnect cleanly
+            // instead of returning a provider bound to a stale encryption key.
+            if (password !== undefined && password !== existingPassword) {
                 this.roomPasswords.set(key, password)
+                void this.reconnect(key, password, doc)
             }
-            return this.providers.get(key)!
+            return existing
+        }
+
+        const inflightTeardown = this.pendingTeardown.get(key)
+        if (inflightTeardown) {
+            // Serialize reconnect after an in-flight async y-webrtc destroy so
+            // rapid leave/rejoin never hits "A Yjs Doc connected to room already exists!"
+            void inflightTeardown.then(() => {
+                if (this.isDestroyed || this.providers.has(key)) return
+                this.connect(key, doc, password)
+            })
+            return null
         }
 
         try {
@@ -709,22 +1010,47 @@ class P2PService {
                 }
             })
 
+            const peerDataCleanups = new Map<string, () => void>()
+
             provider.on('peers', ({ added, removed }: { added: string[]; removed: string[] }) => {
                 if (added.length > 0) {
                     this.clearRetryTimer(key)
                     this.retryAttempts.delete(key)
+                    this.resetSignalingFailureTracker(key)
                 }
 
                 added.forEach(id => {
                     if (!this.rateLimiter.checkConnectionRate(id)) {
                         logger.p2p.warn('Peer connection rate limited:', { peerId: id })
                         securityLog.rateLimitTriggered(id, 'connection')
+                        this.disconnectOffendingPeer(key, id)
                         return
                     }
+
+                    // Attach per-peer DataChannel message rate enforcement
+                    const internalRoom = (provider as unknown as ProviderInternalLike).room
+                    const conn = internalRoom?.webrtcConns?.get(id)
+                    if (conn?.peer && typeof conn.peer.on === 'function' && !peerDataCleanups.has(id)) {
+                        const onData = () => {
+                            if (!this.checkPeerMessageRate(id, key)) {
+                                securityLog.rateLimitTriggered(id, 'message')
+                            }
+                        }
+                        conn.peer.on('data', onData)
+                        peerDataCleanups.set(id, () => {
+                            try { conn.peer?.off?.('data', onData) } catch { /* ignore */ }
+                        })
+                    }
+
                     p2pLog.peerJoined(id, key)
                     this.emitRoomEvent(key, cb => cb.onConnection?.(id, true))
                 })
                 removed.forEach(id => {
+                    const offData = peerDataCleanups.get(id)
+                    if (offData) {
+                        offData()
+                        peerDataCleanups.delete(id)
+                    }
                     p2pLog.peerLeft(id, key)
                     this.emitRoomEvent(key, cb => cb.onConnection?.(id, false))
                 })
@@ -732,55 +1058,15 @@ class P2PService {
                 this.evaluateAwarenessAuth(key, provider)
             })
 
-            // Observe signaling publish frames to distinguish wrong password / missing password from offline peers.
-            const signalingUnsubs: Array<() => void> = []
-            const internal = provider as unknown as {
-                signalingConns?: SignalingConnLike[]
-                key?: Promise<CryptoKey> | null
-            }
-            if (Array.isArray(internal.signalingConns)) {
-                for (const conn of internal.signalingConns) {
-                    if (typeof conn?.on !== 'function') continue
-                    const onMessage = (msg: Record<string, unknown>) => {
-                        if (this.providers.get(key) !== provider) return
-                        if (msg?.type !== 'publish' || msg?.topic !== roomName) return
-                        const data = msg.data
-                        if (!connectionPassword) {
-                            if (typeof data === 'string') {
-                                this.setRoomAuthInfo(key, {
-                                    status: 'password-required',
-                                    incompatiblePeers: 0,
-                                    reason: 'This workspace requires a room password.'
-                                })
-                            }
-                            return
-                        }
-                        if (typeof data === 'string' && internal.key) {
-                            void Promise.resolve(internal.key).then(async cryptoKey => {
-                                if (!cryptoKey || this.providers.get(key) !== provider) return
-                                const ok = await canDecryptYWebrtcPayload(data, cryptoKey)
-                                if (!ok && this.getPeerCount(key) === 0 && this.providers.get(key) === provider) {
-                                    this.setRoomAuthInfo(key, {
-                                        status: 'auth-failed',
-                                        incompatiblePeers: 0,
-                                        reason: 'Incorrect room password. Check the password and try again.'
-                                    })
-                                }
-                            })
-                        } else if (data && typeof data === 'object' && (data as { type?: string }).type === 'announce') {
-                            if (this.getPeerCount(key) === 0) {
-                                this.setRoomAuthInfo(key, {
-                                    status: 'auth-failed',
-                                    incompatiblePeers: 0,
-                                    reason: 'Online peers are not using a room password.'
-                                })
-                            }
-                        }
-                    }
-                    conn.on('message', onMessage)
-                    signalingUnsubs.push(() => conn.off?.('message', onMessage))
-                }
-            }
+            this.providers.set(key, provider)
+            this.roomPasswords.set(key, connectionPassword)
+            this.setRoomAuthInfo(key, {
+                status: connectionPassword ? 'key-configured' : 'unencrypted',
+                incompatiblePeers: 0
+            })
+
+            // Observe signaling publish frames and patch decrypt guards to prevent unhandled OperationErrors
+            this.attachSignalingAuthListeners(key, roomName, provider, connectionPassword)
 
             this.providerCleanups.set(key, () => {
                 unsubKeyChange()
@@ -789,16 +1075,13 @@ class P2PService {
                 } catch {
                     // Ignore if already destroyed
                 }
-                for (const off of signalingUnsubs) {
-                    try { off() } catch { /* ignore */ }
+                const detachSignaling = this.signalingAuthCleanups.get(key)
+                if (detachSignaling) {
+                    detachSignaling()
+                    this.signalingAuthCleanups.delete(key)
                 }
-            })
-
-            this.providers.set(key, provider)
-            this.roomPasswords.set(key, connectionPassword)
-            this.setRoomAuthInfo(key, {
-                status: connectionPassword ? 'key-configured' : 'unencrypted',
-                incompatiblePeers: 0
+                peerDataCleanups.forEach(off => off())
+                peerDataCleanups.clear()
             })
 
             this.roomStats.set(key, {
@@ -823,6 +1106,7 @@ class P2PService {
     private teardownProvider(roomId: string, options: { preserveListeners: boolean; preservePassword: boolean }): Promise<void> {
         const key = normalizeRoomId(roomId)
         this.clearRetryTimer(key)
+        this.resetSignalingFailureTracker(key)
 
         const providerCleanup = this.providerCleanups.get(key)
         if (providerCleanup) {
@@ -846,7 +1130,9 @@ class P2PService {
             this.roomAuthStates.delete(key)
             p2pLog.disconnected(key)
             if (keyPromise) {
-                destroyDone = Promise.resolve(keyPromise).then(() => undefined, () => undefined)
+                destroyDone = Promise.resolve(keyPromise)
+                    .then(() => undefined, () => undefined)
+                    .then(() => new Promise<void>(resolve => setTimeout(resolve, 10)))
             }
         }
 
@@ -861,11 +1147,20 @@ class P2PService {
             this.roomPasswords.delete(key)
         }
 
-        return destroyDone
+        const prevTeardown = this.pendingTeardown.get(key)
+        const serialized = (prevTeardown ? prevTeardown.then(() => destroyDone, () => destroyDone) : destroyDone)
+            .finally(() => {
+                if (this.pendingTeardown.get(key) === serialized) {
+                    this.pendingTeardown.delete(key)
+                }
+            })
+        this.pendingTeardown.set(key, serialized)
+
+        return serialized
     }
 
-    disconnect(roomId: string) {
-        void this.teardownProvider(roomId, { preserveListeners: false, preservePassword: false })
+    disconnect(roomId: string): Promise<void> {
+        return this.teardownProvider(roomId, { preserveListeners: false, preservePassword: false })
     }
 
     disconnectAll() {
@@ -874,6 +1169,10 @@ class P2PService {
         }
         this.retryTimers.forEach(timer => clearTimeout(timer))
         this.retryTimers.clear()
+        this.signalingFailureTrackers.forEach(t => { if (t.graceTimer) clearTimeout(t.graceTimer) })
+        this.signalingFailureTrackers.clear()
+        this.signalingAuthCleanups.forEach(cleanup => cleanup())
+        this.signalingAuthCleanups.clear()
         this.providerCleanups.forEach(cleanup => cleanup())
         this.providerCleanups.clear()
         this.statsCleanups.forEach(cleanup => cleanup())
@@ -904,6 +1203,8 @@ class P2PService {
             ? undefined
             : (fallbackPassword ?? this.roomPasswords.get(key))
         await this.teardownProvider(key, { preserveListeners: true, preservePassword: fallbackPassword !== null })
+        const pending = this.pendingTeardown.get(key)
+        if (pending) await pending
         // Give y-webrtc's async destroy microtask a tick to release the room name
         await new Promise(resolve => setTimeout(resolve, 20))
         if (this.isDestroyed) return null
@@ -1023,9 +1324,10 @@ class P2PService {
         const trimmed = link.trim()
         if (!trimmed) return null
 
-        const dangerousPatterns = ['javascript:', 'data:', 'file:', '<script', 'onerror']
-        const lower = trimmed.toLowerCase()
-        if (dangerousPatterns.some(pattern => lower.includes(pattern))) {
+        // Check dangerous URI schemes strictly on the URL protocol prefix (not #n=/#p= fragment text!)
+        const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(trimmed)
+        const scheme = schemeMatch ? schemeMatch[1].toLowerCase() : ''
+        if (scheme !== 'kalynt' && scheme !== 'collabforge') {
             return null
         }
 
@@ -1036,6 +1338,53 @@ class P2PService {
         }
 
         const roomIdPattern = /^[a-zA-Z0-9_-]{1,64}$/
+        const allowedHashKeys = new Set(['p', 'n', 'lock'])
+        const hasDangerousMarkup = (value: string) => /<script|onerror\s*=/i.test(value)
+
+        const parseParams = (
+            hashStr: string,
+            queryStr: string
+        ): { password?: string; spaceName?: string; passwordProtected: boolean } | null => {
+            if (queryStr && hasDangerousMarkup(queryStr)) {
+                return null
+            }
+
+            const queryParams = new URLSearchParams(queryStr)
+            for (const [k, v] of queryParams.entries()) {
+                if (k !== 'p' && (hasDangerousMarkup(k) || hasDangerousMarkup(v))) {
+                    return null
+                }
+            }
+
+            let password: string | undefined
+            let spaceName: string | undefined
+            let passwordProtected = false
+
+            if (hashStr) {
+                const hashParams = new URLSearchParams(hashStr)
+                for (const key of hashParams.keys()) {
+                    if (!allowedHashKeys.has(key)) {
+                        return null
+                    }
+                }
+                password = hashParams.get('p') || undefined
+                spaceName = hashParams.get('n') || undefined
+                passwordProtected = hashParams.get('lock') === '1'
+            }
+
+            if (!password) {
+                password = queryParams.get('p') || undefined
+                if (password) {
+                    logger.p2p.warn('Room link uses insecure query string for password - please regenerate link')
+                }
+            }
+
+            return {
+                password,
+                spaceName,
+                passwordProtected: passwordProtected || Boolean(password)
+            }
+        }
 
         try {
             const url = new URL(trimmed)
@@ -1058,29 +1407,17 @@ class P2PService {
                 return null
             }
 
-            let password: string | undefined
-            let spaceName: string | undefined
-            let passwordProtected = false
-
-            if (url.hash) {
-                const hashParams = new URLSearchParams(url.hash.slice(1))
-                password = hashParams.get('p') || undefined
-                spaceName = hashParams.get('n') || undefined
-                passwordProtected = hashParams.get('lock') === '1'
-            }
-
-            if (!password) {
-                password = url.searchParams.get('p') || undefined
-                if (password) {
-                    logger.p2p.warn('Room link uses insecure query string for password - please regenerate link')
-                }
-            }
+            const parsedParams = parseParams(
+                url.hash ? url.hash.slice(1) : '',
+                url.search ? url.search.slice(1) : ''
+            )
+            if (!parsedParams) return null
 
             return {
                 roomId: normalizeRoomId(rawRoomId),
-                password,
-                spaceName,
-                passwordProtected: passwordProtected || Boolean(password)
+                password: parsedParams.password,
+                spaceName: parsedParams.spaceName,
+                passwordProtected: parsedParams.passwordProtected
             }
         } catch (error) {
             logger.p2p.debug('Failed to parse room link as URL, trying regex', { link: trimmed, error })
@@ -1093,24 +1430,14 @@ class P2PService {
                     ? trimmed.slice(queryIndex + 1, hashIndex >= 0 && hashIndex > queryIndex ? hashIndex : undefined)
                     : ''
 
-                const hashParams = new URLSearchParams(hashStr)
-                const queryParams = new URLSearchParams(queryStr)
-
-                let password = hashParams.get('p') || undefined
-                if (!password) {
-                    password = queryParams.get('p') || undefined
-                    if (password) {
-                        logger.p2p.warn('Room link uses insecure query string for password')
-                    }
-                }
-                const spaceName = hashParams.get('n') || undefined
-                const lockFlag = hashParams.get('lock') === '1'
+                const parsedParams = parseParams(hashStr, queryStr)
+                if (!parsedParams) return null
 
                 return {
                     roomId: normalizeRoomId(roomMatch[1]),
-                    password,
-                    spaceName,
-                    passwordProtected: lockFlag || Boolean(password)
+                    password: parsedParams.password,
+                    spaceName: parsedParams.spaceName,
+                    passwordProtected: parsedParams.passwordProtected
                 }
             }
         }
@@ -1165,6 +1492,29 @@ class P2PService {
             const localKey = String(localClientId)
             const localState = provider.awareness.getLocalState() as { pong?: Record<string, number> } | null
             let nextPong: Record<string, number> | null = null
+
+            // Prune disconnected clientIds from tracking maps and awareness.pong
+            for (const trackedId of Array.from(lastEchoedPing.keys())) {
+                if (!states.has(trackedId)) {
+                    lastEchoedPing.delete(trackedId)
+                }
+            }
+            for (const trackedId of Array.from(lastMeasuredPing.keys())) {
+                if (!states.has(trackedId)) {
+                    lastMeasuredPing.delete(trackedId)
+                }
+            }
+            if (localState?.pong) {
+                for (const pongClientKey of Object.keys(localState.pong)) {
+                    const cid = Number(pongClientKey)
+                    if (!states.has(cid) || cid === localClientId) {
+                        if (!nextPong) {
+                            nextPong = { ...localState.pong }
+                        }
+                        delete nextPong[pongClientKey]
+                    }
+                }
+            }
 
             states.forEach((state, clientId) => {
                 if (clientId === localClientId || !state) return
@@ -1492,8 +1842,18 @@ class P2PService {
         return !this.rateLimiter.isBanned(peerId)
     }
 
-    checkPeerMessageRate(peerId: string): boolean {
-        return this.rateLimiter.checkMessageRate(peerId)
+    checkPeerMessageRate(peerId: string, roomId?: string): boolean {
+        const allowed = this.rateLimiter.checkMessageRate(peerId)
+        if (!allowed) {
+            if (roomId) {
+                this.disconnectOffendingPeer(roomId, peerId)
+            } else {
+                for (const key of this.providers.keys()) {
+                    this.disconnectOffendingPeer(key, peerId)
+                }
+            }
+        }
+        return allowed
     }
 }
 

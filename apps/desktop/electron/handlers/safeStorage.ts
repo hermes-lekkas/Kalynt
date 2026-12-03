@@ -16,7 +16,35 @@ interface EncryptedKeys {
 
 const DISALLOWED_KEY_NAMES = new Set(['__proto__', 'constructor', 'prototype'])
 const MAIN_ONLY_SECRET_PREFIXES = ['apiKey_']
-const MAIN_ONLY_SECRET_KEYS = new Set(['localServer_connection'])
+const MAIN_ONLY_SECRET_KEYS = new Set(['localServer_connection', 'github-update-token'])
+
+const LINUX_BASIC_TEXT_ERROR =
+    'Linux Secret Service (GNOME Keyring or KWallet) is not active; refusing to store credentials with the insecure basic_text backend. Enable and unlock GNOME Keyring or KWallet, then restart Kalynt.'
+
+export interface SafeStorageBackendStatus {
+    available: boolean
+    backend: string
+    isBasicText: boolean
+    secure: boolean
+}
+
+export function getSafeStorageBackendStatus(): SafeStorageBackendStatus {
+    const rawAvailable = safeStorage.isEncryptionAvailable()
+    const ss = safeStorage as typeof safeStorage & { getSelectedStorageBackend?: () => string; getSelectedBackend?: () => string }
+    const backend = typeof ss.getSelectedStorageBackend === 'function'
+        ? ss.getSelectedStorageBackend()
+        : typeof ss.getSelectedBackend === 'function'
+            ? ss.getSelectedBackend()
+            : (process.platform === 'darwin' ? 'keychain' : process.platform === 'win32' ? 'dpapi' : 'unknown')
+    const isBasicText = process.platform === 'linux' && backend === 'basic_text'
+    const secure = rawAvailable && !isBasicText
+    return {
+        available: secure,
+        backend,
+        isBasicText,
+        secure
+    }
+}
 
 function isValidKeyName(key: unknown): key is string {
     return typeof key === 'string' && key.length > 0 && !DISALLOWED_KEY_NAMES.has(key)
@@ -87,7 +115,9 @@ export function readSecret(userDataPath: string, key: string): string | null {
 /** Main-process settings use the same encrypted, atomic storage as API keys. */
 export function writeSecret(userDataPath: string, key: string, value: string): void {
     if (!isValidKeyName(key)) throw new Error('Invalid secret key name.')
-    if (!safeStorage.isEncryptionAvailable()) throw new Error('Secure storage is unavailable. Unlock your system keychain and try again.')
+    const status = getSafeStorageBackendStatus()
+    if (status.isBasicText) throw new Error(LINUX_BASIC_TEXT_ERROR)
+    if (!status.available) throw new Error('Secure storage is unavailable. Unlock your system keychain and try again.')
     const keys = loadKeys(userDataPath)
     keys[key] = safeStorage.encryptString(value).toString('base64')
     saveKeys(userDataPath, keys)
@@ -104,20 +134,34 @@ export function registerSafeStorageHandlers(
     ipcMain: IpcMain,
     getUserDataPath: () => string
 ) {
-    // Check if safeStorage is available
+    // Check if safeStorage is available with a real OS-backed keychain
     ipcMain.handle('safeStorage:isAvailable', () => {
-        return safeStorage.isEncryptionAvailable()
+        return getSafeStorageBackendStatus().secure
+    })
+
+    // Expose backend status so UI can warn Linux users when basic_text is active
+    ipcMain.handle('safeStorage:getBackendStatus', () => {
+        return getSafeStorageBackendStatus()
     })
 
     // Store an encrypted value
     // SECURITY FIX: Refuse to store credentials when encryption is unavailable
-    // Base64 encoding is NOT encryption and provides no security
+    // or when Linux falls back to Electron's insecure basic_text backend.
     ipcMain.handle('safeStorage:set', async (_event, options: { key: string; value: string }) => {
         try {
             if (!isValidKeyName(options?.key) || typeof options.value !== 'string') {
                 return { success: false, error: 'A valid key and a text value are required' }
             }
-            if (!safeStorage.isEncryptionAvailable()) {
+            const status = getSafeStorageBackendStatus()
+            if (status.isBasicText) {
+                console.error('[SafeStorage] Linux basic_text backend detected - refusing to persist secret without Secret Service')
+                return {
+                    success: false,
+                    error: LINUX_BASIC_TEXT_ERROR,
+                    encrypted: false
+                }
+            }
+            if (!status.available) {
                 // SECURITY: Do not fall back to insecure storage
                 console.error('[SafeStorage] Encryption not available - refusing to store credentials insecurely')
                 return {

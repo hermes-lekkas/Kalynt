@@ -156,6 +156,15 @@ class AuditLogService {
         // Always log to console for immediate visibility
         this.logToConsole(event)
 
+        // Ensure IndexedDB is initialized so queued events actually persist
+        if (!this.db && typeof indexedDB !== 'undefined') {
+            if (severity === 'critical') {
+                await this.initialize().catch(() => {})
+            } else if (!this.initPromise) {
+                void this.initialize().catch(() => {})
+            }
+        }
+
         // Add to in-memory queue for batch writing
         this.inMemoryQueue.push(event)
 
@@ -327,21 +336,44 @@ class AuditLogService {
 
     async getStats(): Promise<{ total: number; byType: Record<AuditEventType, number>; bySeverity: Record<string, number> }> {
         await this.initialize()
-        if (!this.db) return { total: 0, byType: {} as any, bySeverity: {} }
+        const emptyByType: Record<AuditEventType, number> = {
+            security: 0,
+            p2p: 0,
+            file: 0,
+            agent: 0,
+            user: 0,
+            system: 0,
+            error: 0
+        }
+        const bySeverity: Record<string, number> = {
+            info: 0,
+            warning: 0,
+            error: 0,
+            critical: 0
+        }
+        if (!this.db) return { total: 0, byType: emptyByType, bySeverity }
 
         return new Promise((resolve, reject) => {
             const transaction = this.db!.transaction([STORE_NAME], 'readonly')
             const store = transaction.objectStore(STORE_NAME)
-            const request = store.count()
+            const request = store.openCursor()
+            let total = 0
 
-            request.onsuccess = () => {
-                const total = request.result
-                // For detailed stats, we'd need to iterate - simplified for now
-                resolve({ 
-                    total, 
-                    byType: {} as Record<AuditEventType, number>,
-                    bySeverity: {}
-                })
+            request.onsuccess = (event) => {
+                const cursor = (event.target as IDBRequest<IDBCursorWithValue | null>).result
+                if (!cursor) {
+                    resolve({ total, byType: emptyByType, bySeverity })
+                    return
+                }
+                const ev = cursor.value as AuditEvent
+                total++
+                if (ev.type in emptyByType) {
+                    emptyByType[ev.type] = (emptyByType[ev.type] ?? 0) + 1
+                }
+                if (ev.severity) {
+                    bySeverity[ev.severity] = (bySeverity[ev.severity] ?? 0) + 1
+                }
+                cursor.continue()
             }
             request.onerror = () => reject(request.error)
         })
@@ -356,11 +388,15 @@ class AuditLogService {
             window.removeEventListener('online', this.onlineHandler)
             this.onlineHandler = null
         }
-        void this.flushQueue() // Final flush
-        if (this.db) {
-            this.db.close()
-            this.db = null
-        }
+        const dbToClose = this.db
+        void this.flushQueue().finally(() => {
+            if (dbToClose) {
+                dbToClose.close()
+            }
+            if (this.db === dbToClose) {
+                this.db = null
+            }
+        })
         this.initPromise = null
     }
 }
@@ -370,38 +406,38 @@ export const auditLogService = new AuditLogService()
 
 // Convenience methods for common event types
 export const securityLog = {
-    encryptionEnabled: (roomId: string, details?: any) => 
-        auditLogService.log('security', 'encryption', 'enabled', 'info', { roomId, ...details }),
-    
+    encryptionEnabled: (roomId: string, details?: any) =>
+        auditLogService.log('security', 'encryption', 'enabled', 'info', { roomId, ...details }, { roomId }),
+
     encryptionFailed: (roomId: string, error: string) =>
-        auditLogService.log('security', 'encryption', 'failed', 'error', { roomId, error }),
-    
+        auditLogService.log('security', 'encryption', 'failed', 'error', { roomId, error }, { roomId }),
+
     peerAuthenticated: (peerId: string, roomId: string) =>
-        auditLogService.log('security', 'auth', 'peer_authenticated', 'info', { peerId, roomId }),
-    
+        auditLogService.log('security', 'auth', 'peer_authenticated', 'info', { peerId, roomId }, { peerId, roomId }),
+
     peerRejected: (peerId: string, roomId: string, reason: string) =>
-        auditLogService.log('security', 'auth', 'peer_rejected', 'warning', { peerId, roomId, reason }),
-    
+        auditLogService.log('security', 'auth', 'peer_rejected', 'warning', { peerId, roomId, reason }, { peerId, roomId }),
+
     rateLimitTriggered: (peerId: string, action: string) =>
-        auditLogService.log('security', 'rate_limit', 'triggered', 'warning', { peerId, action }),
-    
+        auditLogService.log('security', 'rate_limit', 'triggered', 'warning', { peerId, action }, { peerId }),
+
     integrityViolation: (roomId: string, peerId: string, details: any) =>
-        auditLogService.log('security', 'integrity', 'violation', 'critical', { roomId, peerId, ...details })
+        auditLogService.log('security', 'integrity', 'violation', 'critical', { roomId, peerId, ...details }, { roomId, peerId })
 }
 
 export const p2pLog = {
     connected: (roomId: string, peerCount: number) =>
-        auditLogService.log('p2p', 'connection', 'connected', 'info', { roomId, peerCount }),
-    
+        auditLogService.log('p2p', 'connection', 'connected', 'info', { roomId, peerCount }, { roomId }),
+
     disconnected: (roomId: string) =>
-        auditLogService.log('p2p', 'connection', 'disconnected', 'info', { roomId }),
-    
+        auditLogService.log('p2p', 'connection', 'disconnected', 'info', { roomId }, { roomId }),
+
     peerJoined: (peerId: string, roomId: string) =>
-        auditLogService.log('p2p', 'peer', 'joined', 'info', { peerId, roomId }),
-    
+        auditLogService.log('p2p', 'peer', 'joined', 'info', { peerId, roomId }, { peerId, roomId }),
+
     peerLeft: (peerId: string, roomId: string) =>
-        auditLogService.log('p2p', 'peer', 'left', 'info', { peerId, roomId }),
-    
+        auditLogService.log('p2p', 'peer', 'left', 'info', { peerId, roomId }, { peerId, roomId }),
+
     syncError: (roomId: string, error: string) =>
-        auditLogService.log('p2p', 'sync', 'error', 'error', { roomId, error })
+        auditLogService.log('p2p', 'sync', 'error', 'error', { roomId, error }, { roomId })
 }

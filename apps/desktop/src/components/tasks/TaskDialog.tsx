@@ -17,7 +17,14 @@ interface TaskDialogProps {
     onClose: () => void
 }
 
-const toDateInput = (ts?: number) => (ts ? new Date(ts).toISOString().slice(0, 10) : '')
+const toDateInput = (ts?: number) => {
+    if (!ts) return ''
+    const d = new Date(ts)
+    const yyyy = d.getFullYear()
+    const mm = String(d.getMonth() + 1).padStart(2, '0')
+    const dd = String(d.getDate()).padStart(2, '0')
+    return `${yyyy}-${mm}-${dd}`
+}
 
 export function TaskDialog({ task, isNew, readOnly, canBreakdown, onBreakdown, onSave, onDelete, onClose }: TaskDialogProps) {
     const [draft, setDraft] = useState<Task>(task)

@@ -7,7 +7,7 @@
  * are sent back with the next request.
  */
 import type { AssistantItem, ChatRequest, ChatResult, ConversationItem, Effort, StreamEvent } from '../../src/types/aiProtocol'
-import { parseArguments, postJson, ProviderError, readSse } from './http'
+import { parseArguments, postJson, ProviderError, readSse, TruncatedStreamError } from './http'
 
 interface ResponseItem {
     type: string
@@ -74,7 +74,8 @@ export interface OpenAIOptions {
 }
 
 export async function streamOpenAIResponses(request: ChatRequest, options: OpenAIOptions): Promise<ChatResult> {
-    const reasoning = isReasoningModel(request.model)
+    const modelIsReasoning = isReasoningModel(request.model)
+    const disableThinking = request.disableThinking === true
     const body: Record<string, unknown> = {
         model: request.model,
         instructions: request.system,
@@ -82,8 +83,10 @@ export async function streamOpenAIResponses(request: ChatRequest, options: OpenA
         stream: true,
         store: false,
         max_output_tokens: request.maxTokens ?? 64000,
-        ...(reasoning
-            ? { include: ['reasoning.encrypted_content'], reasoning: { effort: EFFORT[request.effort ?? 'medium'], summary: 'auto' } }
+        ...(modelIsReasoning
+            ? (disableThinking
+                ? {}
+                : { include: ['reasoning.encrypted_content'], reasoning: { effort: EFFORT[request.effort ?? 'medium'], summary: 'auto' } })
             : { temperature: request.temperature ?? 0.3 }),
         ...(request.tools?.length ? {
             tools: request.tools.map(tool => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })),
@@ -93,49 +96,122 @@ export async function streamOpenAIResponses(request: ChatRequest, options: OpenA
 
     const response = await postJson(`${options.baseUrl}/responses`, body, { Authorization: `Bearer ${options.apiKey}` }, options.signal)
     const callIds = new Map<string, string>()
+    const streamedCalls = new Map<string, { id: string; name: string; args: string }>()
+    let streamedText = ''
+    let streamedReasoning = ''
+    let emittedAny = false
     let final = null as { output?: ResponseItem[]; usage?: any; status?: string; incomplete_details?: { reason?: string } } | null
     let failure = null as string | null
 
-    await readSse(response, ({ data }) => {
-        if (data === '[DONE]') return
-        let event: any
-        try { event = JSON.parse(data) } catch { return }
-        switch (event.type) {
-            case 'response.output_text.delta':
-                options.emit({ type: 'text', delta: event.delta ?? '' })
-                break
-            case 'response.reasoning_summary_text.delta':
-                options.emit({ type: 'reasoning', delta: event.delta ?? '' })
-                break
-            case 'response.reasoning_summary_part.added':
-                if (event.summary_index > 0) options.emit({ type: 'reasoning', delta: '\n\n' })
-                break
-            case 'response.output_item.added':
-                if (event.item?.type === 'function_call') {
-                    callIds.set(event.item.id, event.item.call_id)
-                    options.emit({ type: 'tool-call-start', id: event.item.call_id, name: event.item.name })
-                }
-                break
-            case 'response.function_call_arguments.delta': {
-                const id = callIds.get(event.item_id)
-                if (id) options.emit({ type: 'tool-call-delta', id, delta: event.delta ?? '' })
-                break
-            }
-            case 'response.completed':
-            case 'response.incomplete':
-                final = event.response
-                break
-            case 'response.failed':
-                failure = event.response?.error?.message ?? 'OpenAI could not complete the response.'
-                break
-            case 'error':
-                failure = event.message ?? event.error?.message ?? 'OpenAI reported an error.'
-                break
+    const emit = (event: StreamEvent) => {
+        emittedAny = true
+        options.emit(event)
+    }
+
+    const buildPartialResult = (): ChatResult => {
+        const toolCalls: AssistantItem['toolCalls'] = [...streamedCalls.values()].map(call => {
+            const { args, error } = parseArguments(call.args)
+            return { id: call.id, name: call.name, arguments: args, ...(error ? { argumentsError: error } : {}) }
+        })
+        return {
+            assistant: {
+                role: 'assistant',
+                text: streamedText,
+                toolCalls,
+                reasoning: streamedReasoning.trim() || undefined,
+                provider: 'openai',
+                model: request.model
+            },
+            stopReason: 'end'
         }
-    })
+    }
+
+    try {
+        await readSse(response, ({ data }) => {
+            if (data === '[DONE]') return
+            let event: any
+            try { event = JSON.parse(data) } catch { return }
+            switch (event.type) {
+                case 'response.output_text.delta': {
+                    const delta = event.delta ?? ''
+                    if (delta) {
+                        streamedText += delta
+                        emit({ type: 'text', delta })
+                    }
+                    break
+                }
+                case 'response.reasoning_summary_text.delta': {
+                    const delta = event.delta ?? ''
+                    if (delta) {
+                        streamedReasoning += delta
+                        emit({ type: 'reasoning', delta })
+                    }
+                    break
+                }
+                case 'response.reasoning_summary_part.added':
+                    if (event.summary_index > 0) {
+                        streamedReasoning += '\n\n'
+                        emit({ type: 'reasoning', delta: '\n\n' })
+                    }
+                    break
+                case 'response.output_item.added':
+                    if (event.item?.type === 'function_call') {
+                        const callId = event.item.call_id ?? event.item.id ?? ''
+                        const name = event.item.name ?? ''
+                        callIds.set(event.item.id, callId)
+                        streamedCalls.set(event.item.id, { id: callId, name, args: '' })
+                        emit({ type: 'tool-call-start', id: callId, name })
+                    }
+                    break
+                case 'response.function_call_arguments.delta': {
+                    const id = callIds.get(event.item_id)
+                    const delta = event.delta ?? ''
+                    if (id) {
+                        const tracked = streamedCalls.get(event.item_id)
+                        if (tracked) tracked.args += delta
+                        emit({ type: 'tool-call-delta', id, delta })
+                    }
+                    break
+                }
+                case 'response.completed':
+                case 'response.incomplete':
+                    final = event.response
+                    break
+                case 'response.failed':
+                    failure = event.response?.error?.message ?? 'OpenAI could not complete the response.'
+                    break
+                case 'error':
+                    failure = event.message ?? event.error?.message ?? 'OpenAI reported an error.'
+                    break
+            }
+        })
+    } catch (error) {
+        if (options.signal.aborted || error instanceof ProviderError) throw error
+        if (!emittedAny) {
+            throw new ProviderError('OpenAI connection was interrupted before any output arrived. Try again.', undefined, true)
+        }
+        throw new TruncatedStreamError(
+            'OpenAI stream was interrupted before finishing. Partial output was preserved — try again or ask to continue.',
+            buildPartialResult(),
+            false
+        )
+    }
 
     if (failure) throw new ProviderError(failure)
-    if (!final) throw new ProviderError('OpenAI ended the response early. Try again.', undefined, true)
+    if (!final) {
+        if (!emittedAny) {
+            throw new TruncatedStreamError(
+                'OpenAI ended the stream before sending any output. Try again.',
+                buildPartialResult(),
+                true
+            )
+        }
+        throw new TruncatedStreamError(
+            'OpenAI ended the response early before finishing. Partial output was preserved — try again or ask to continue.',
+            buildPartialResult(),
+            false
+        )
+    }
     return toResult(final, request)
 }
 

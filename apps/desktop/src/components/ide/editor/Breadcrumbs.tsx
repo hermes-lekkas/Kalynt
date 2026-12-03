@@ -3,7 +3,7 @@
  */
 import { ChevronRight } from 'lucide-react'
 import { folderName } from '../../../stores/workspaceFolderStore'
-import { relativePath } from '../languages'
+import { normalizePath, relativePath } from '../languages'
 
 interface BreadcrumbsProps {
     path: string
@@ -22,14 +22,17 @@ function joinSegmentPath(root: string, isPosixAbsolute: boolean, segments: strin
 }
 
 export function Breadcrumbs({ path, folder, onRevealDirectory }: BreadcrumbsProps) {
-    const normalizedPath = path.replace(/\\/g, '/')
+    const normalizedPath = normalizePath(path)
     const isPosixAbsolute = normalizedPath.startsWith('/')
-    const parts = relativePath(path, folder).split('/').filter(Boolean)
     const root = folder?.replace(/\\/g, '/').replace(/\/+$/, '') ?? ''
+    const normRoot = root ? normalizePath(root) : ''
+    const cmpPath = normalizedPath.replace(/\/+$/, '') || (isPosixAbsolute ? '/' : '')
+    const isInsideFolder = !!normRoot && (cmpPath === normRoot || cmpPath.startsWith(normRoot === '/' ? '/' : `${normRoot}/`))
+    const parts = relativePath(path, isInsideFolder ? folder : null).split('/').filter(Boolean)
 
     return (
         <nav className="breadcrumbs" aria-label="File location">
-            {folder && (
+            {folder && isInsideFolder && (
                 <>
                     <button type="button" className="breadcrumbs__item" onClick={() => onRevealDirectory(root || '/')}>
                         {folderName(folder)}
@@ -39,7 +42,7 @@ export function Breadcrumbs({ path, folder, onRevealDirectory }: BreadcrumbsProp
             )}
             {parts.map((part, i) => {
                 const last = i === parts.length - 1
-                const target = joinSegmentPath(root, !folder && isPosixAbsolute, parts.slice(0, i + 1))
+                const target = joinSegmentPath(isInsideFolder ? root : '', !isInsideFolder && isPosixAbsolute, parts.slice(0, i + 1))
                 return (
                     <span key={target} className="breadcrumbs__segment">
                         {last ? (

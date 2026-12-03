@@ -331,12 +331,24 @@ class ExtensionService {
       const result = await window.electronAPI?.extensions?.scan()
       const extensions = (Array.isArray(result) ? result : []) as ExtensionMetadata[]
 
+      const prevSignature = Array.from(this.extensions.values())
+        .map(ext => `${ext.id}@${ext.version}:${ext.isActive ? 1 : 0}`)
+        .sort()
+        .join('|')
+
       this.extensions.clear()
       extensions.forEach(ext => {
         this.extensions.set(ext.id, ext)
       })
 
-      this.installedListeners.forEach(listener => listener(extensions))
+      const nextSignature = extensions
+        .map(ext => `${ext.id}@${ext.version}:${ext.isActive ? 1 : 0}`)
+        .sort()
+        .join('|')
+
+      if (prevSignature !== nextSignature) {
+        this.installedListeners.forEach(listener => listener(extensions))
+      }
       return extensions
     } catch (error) {
       console.error('[ExtensionService] Failed to scan extensions:', error)
@@ -460,16 +472,14 @@ class ExtensionService {
   async installFromMarketplace(extensionId: string, version?: string): Promise<ExtensionMetadata> {
     console.log('[ExtensionService] Installing extension:', extensionId, 'version:', version)
     
-    // Handle both "publisher.name" and "namespace.name" formats
-    const parts = extensionId.split('.')
-    if (parts.length < 2) {
+    // Handle "publisher.name" format (split on the first dot so dotted extension names stay intact)
+    const dotIndex = extensionId.indexOf('.')
+    if (dotIndex <= 0 || dotIndex === extensionId.length - 1) {
       throw new Error(`Invalid extension ID format: ${extensionId}. Expected: namespace.name`)
     }
-    
-    // For IDs like "redhat.java", namespace=redhat, name=java
-    // For IDs like "ms-python.python", namespace=ms-python, name=python  
-    const name = parts.pop()! // Last part is the name
-    const namespace = parts.join('.') // Everything else is the namespace
+
+    const namespace = extensionId.slice(0, dotIndex)
+    const name = extensionId.slice(dotIndex + 1)
     
     console.log('[ExtensionService] Parsed namespace:', namespace, 'name:', name)
     

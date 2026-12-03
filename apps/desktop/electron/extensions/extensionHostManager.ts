@@ -54,6 +54,8 @@ export class ExtensionHostManager {
   private hasScanned = false
   private registeredCommands: Map<string, { extensionId: string; callback: (...args: unknown[]) => unknown }> = new Map()
   private isReady = false
+  private startPromise: Promise<void> | null = null
+  private workspaceFolders: string[] = []
   private messageQueue: Array<{ type: string; payload?: unknown }> = []
   private messageId = 0
   private pendingMessages: Map<number, PendingCallback> = new Map()
@@ -128,11 +130,14 @@ export class ExtensionHostManager {
 
   async start(): Promise<void> {
     this.ensureScannedSync()
-    if (this.extensionHostProcess) {
+    if (this.extensionHostProcess && this.isReady) {
       return
     }
+    if (this.startPromise) {
+      return this.startPromise
+    }
 
-    return new Promise((resolve, reject) => {
+    const promise = new Promise<void>((resolve, reject) => {
       const hostScriptPath = this.hostScriptPathOverride || path.join(__dirname, 'extensionHostProcess.js')
 
       if (!fs.existsSync(hostScriptPath)) {
@@ -141,16 +146,35 @@ export class ExtensionHostManager {
       }
 
       // SECURITY: Only pass whitelisted environment variables to extension host
+      let userDataDir = ''
+      try {
+        if (app && typeof app.getPath === 'function') {
+          userDataDir = app.getPath('userData')
+        }
+      } catch {
+        // Ignore when running outside Electron app context (e.g. unit tests)
+      }
       const safeEnv: Record<string, string> = {
         PATH: process.env.PATH || '',
         HOME: process.env.HOME || '',
         USER: process.env.USER || '',
+        USERPROFILE: process.env.USERPROFILE || '',
+        HOMEDRIVE: process.env.HOMEDRIVE || '',
+        HOMEPATH: process.env.HOMEPATH || '',
+        APPDATA: process.env.APPDATA || '',
+        LOCALAPPDATA: process.env.LOCALAPPDATA || '',
+        SystemRoot: process.env.SystemRoot || '',
+        WINDIR: process.env.WINDIR || '',
+        COMSPEC: process.env.COMSPEC || '',
+        PATHEXT: process.env.PATHEXT || '',
         TEMP: process.env.TEMP || '',
         TMP: process.env.TMP || '',
         LANG: process.env.LANG || '',
         LC_ALL: process.env.LC_ALL || '',
         NODE_ENV: process.env.NODE_ENV || 'production',
-        KALYNT_EXTENSION_HOST: 'true'
+        KALYNT_EXTENSION_HOST: 'true',
+        ...(userDataDir ? { KALYNT_USER_DATA: userDataDir } : {}),
+        ...(this.workspaceFolders[0] ? { KALYNT_WORKSPACE_PATH: this.workspaceFolders[0] } : {})
       }
 
       const child = fork(hostScriptPath, [], {
@@ -178,12 +202,17 @@ export class ExtensionHostManager {
 
       child.on('error', (error) => {
         console.error('[ExtensionHost] Process error:', error)
+        if (this.extensionHostProcess === child) {
+          this.extensionHostProcess = null
+        }
         settle(error instanceof Error ? error : new Error(String(error)))
       })
 
       child.on('exit', (code) => {
         console.log(`[ExtensionHost] Process exited with code ${code}`)
-        this.handleHostExit(code)
+        if (this.extensionHostProcess === child) {
+          this.handleHostExit(code)
+        }
         if (!settled) {
           settle(new Error(`Extension host exited during startup with code ${code}`))
         }
@@ -197,10 +226,28 @@ export class ExtensionHostManager {
 
       const startTimeout = setTimeout(() => {
         if (!this.isReady) {
+          if (this.extensionHostProcess === child) {
+            this.extensionHostProcess = null
+            this.isReady = false
+          }
+          try {
+            child.kill('SIGTERM')
+          } catch {
+            // ignore
+          }
           settle(new Error('Extension host failed to start within 10 seconds'))
         }
       }, 10000)
     })
+
+    this.startPromise = promise
+    try {
+      await promise
+    } finally {
+      if (this.startPromise === promise) {
+        this.startPromise = null
+      }
+    }
   }
 
   private handleHostExit(code: number | null): void {
@@ -280,6 +327,12 @@ export class ExtensionHostManager {
     switch (message.type) {
       case 'ready':
         this.isReady = true
+        if (this.workspaceFolders.length > 0 && this.extensionHostProcess?.connected) {
+          this.extensionHostProcess.send({
+            type: 'update-workspace-folders',
+            payload: { folders: this.workspaceFolders }
+          })
+        }
         this.flushMessageQueue()
         break
 
@@ -537,10 +590,20 @@ export class ExtensionHostManager {
   }
 
   private sendMessage(message: { type: string; payload?: unknown }): void {
-    if (this.extensionHostProcess?.connected) {
+    if (this.isReady && this.extensionHostProcess?.connected) {
       this.extensionHostProcess.send(message)
     } else {
       this.messageQueue.push(message)
+    }
+  }
+
+  setWorkspaceFolders(folders: string[]): void {
+    this.workspaceFolders = folders.filter((f): f is string => typeof f === 'string' && f.trim().length > 0)
+    if (this.isReady && this.extensionHostProcess?.connected) {
+      this.extensionHostProcess.send({
+        type: 'update-workspace-folders',
+        payload: { folders: this.workspaceFolders }
+      })
     }
   }
 
@@ -734,17 +797,23 @@ export class ExtensionHostManager {
   }
 
   private findExtensionForCommand(command: string): ExtensionMetadata | undefined {
+    let wildcardCandidate: ExtensionMetadata | undefined
     for (const ext of this.extensions.values()) {
       if (this.disabledExtensions.has(ext.id)) continue
       const contributes = ext.contributes as ExtensionContribution | undefined
       if (Array.isArray(contributes?.commands) && contributes.commands.some(c => c.command === command)) {
         return ext
       }
-      if (Array.isArray(ext.activationEvents) && (ext.activationEvents.includes(`onCommand:${command}`) || ext.activationEvents.includes('*'))) {
-        return ext
+      if (Array.isArray(ext.activationEvents)) {
+        if (ext.activationEvents.includes(`onCommand:${command}`)) {
+          return ext
+        }
+        if (!wildcardCandidate && ext.activationEvents.includes('*')) {
+          wildcardCandidate = ext
+        }
       }
     }
-    return undefined
+    return wildcardCandidate
   }
 
   async executeCommand(command: string, ...args: unknown[]): Promise<unknown> {
@@ -784,6 +853,7 @@ export class ExtensionHostManager {
     if (this.disabledExtensions.delete(extensionId)) {
       this.saveDisabledState()
     }
+    this.loadedExtensions.delete(extensionId)
     await this.scanExtensions()
     const extension = this.extensions.get(extensionId)
     if (!extension) throw new Error(`Failed to verify installation of extension ${extensionId}`)

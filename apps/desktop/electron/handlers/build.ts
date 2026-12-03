@@ -5,9 +5,11 @@
  */
 import { ipcMain, BrowserWindow } from 'electron'
 import { spawn, type ChildProcess } from 'child_process'
+import { StringDecoder } from 'node:string_decoder'
 import type { Task, TaskExecution } from '../../src/types/tasks'
-import { getAllTasks, parseProblems, resolveMatcher, substituteVariables } from './build-tasks'
+import { createProblemStreamMatcher, getAllTasks, resolveMatcher, substituteVariables } from './build-tasks'
 import { killProcessTree, wrapWindowsCommand } from './code-exec/binaries'
+import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { sendToWindow } from '../utils/window'
 import { validatePath } from '../utils/pathValidator'
 
@@ -50,7 +52,14 @@ function executeTask(task: Task, workspacePath: string, getWindow: () => Browser
     }
 
     const cwd = task.options?.cwd ? validatePath(workspacePath, sub(task.options.cwd)) : workspacePath
-    const env = { ...process.env, ...task.options?.env, FORCE_COLOR: '1' }
+    const basePath = task.options?.env?.PATH ?? process.env.PATH ?? ''
+    const env: NodeJS.ProcessEnv = {
+        ...process.env,
+        ...managedEnv(),
+        ...task.options?.env,
+        PATH: withManagedPath(basePath),
+        FORCE_COLOR: '1'
+    }
 
     send('build:output', { taskId, type: 'start', data: `\x1b[1m> ${task.label}\x1b[0m\n` })
 
@@ -62,19 +71,46 @@ function executeTask(task: Task, workspacePath: string, getWindow: () => Browser
     runningTasks.set(taskId, { process: child, execution })
 
     const matcher = resolveMatcher(task.problemMatcher)
-    let pending = ''
-    const onData = (type: 'stdout' | 'stderr') => (data: Buffer) => {
-        const text = data.toString()
-        send('build:output', { taskId, type, data: text })
-        if (!matcher) return
-        // Only parse whole lines; keep the trailing partial line for the next chunk.
-        const lines = (pending + text).split(/\r?\n/)
-        pending = lines.pop() ?? ''
-        const found = parseProblems(lines.join('\n'), matcher, workspacePath)
-        if (found.length) {
-            execution.problems.push(...found)
+    const decoders = {
+        stdout: new StringDecoder('utf8'),
+        stderr: new StringDecoder('utf8')
+    }
+    const pending = {
+        stdout: '',
+        stderr: ''
+    }
+    const streamMatchers = matcher
+        ? {
+            stdout: createProblemStreamMatcher(matcher, workspacePath),
+            stderr: createProblemStreamMatcher(matcher, workspacePath)
+        }
+        : null
+
+    const feedProblems = (type: 'stdout' | 'stderr', text: string, flush = false) => {
+        if (!streamMatchers) return
+        const streamMatcher = streamMatchers[type]
+        const combined = pending[type] + text
+        const lines = combined.split(/\r?\n/)
+        pending[type] = flush ? '' : (lines.pop() ?? '')
+        let added = false
+        for (const line of lines) {
+            if (!line && flush) continue
+            const found = streamMatcher.pushLine(line)
+            if (found.length) {
+                execution.problems.push(...found)
+                added = true
+            }
+        }
+        if (added) {
             send('build:problems', { taskId, problems: execution.problems })
         }
+    }
+
+    const onData = (type: 'stdout' | 'stderr') => (data: Buffer) => {
+        const text = decoders[type].write(data)
+        if (!text) return
+        send('build:output', { taskId, type, data: text })
+        feedProblems(type, text, false)
     }
     child.stdout?.on('data', onData('stdout'))
     child.stderr?.on('data', onData('stderr'))
@@ -83,6 +119,11 @@ function executeTask(task: Task, workspacePath: string, getWindow: () => Browser
     const finish = (code: number | null, error?: string) => {
         if (finished) return
         finished = true
+        for (const type of ['stdout', 'stderr'] as const) {
+            const tail = decoders[type].end()
+            if (tail) send('build:output', { taskId, type, data: tail })
+            if (tail || pending[type]) feedProblems(type, tail, true)
+        }
         runningTasks.delete(taskId)
         execution.endTime = Date.now()
         execution.exitCode = code ?? undefined

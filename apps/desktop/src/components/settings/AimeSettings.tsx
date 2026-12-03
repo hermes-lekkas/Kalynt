@@ -6,7 +6,7 @@
  * from swapping while a model is resident. Saved settings apply the next time
  * a model is loaded.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { hardwareService } from '../../services/hardwareService'
 import { useModelStore } from '../../stores/modelStore'
 import { getModelById, OFFLINE_MODELS } from '../../types/offlineModels'
@@ -25,7 +25,15 @@ const IDLE_OPTIONS = [
 ]
 
 function loadConfig(): AIMEConfig | null {
-    try { return JSON.parse(localStorage.getItem(KEY) || 'null') } catch { return null }
+    try {
+        const raw = localStorage.getItem(KEY)
+        if (!raw) return null
+        const parsed = JSON.parse(raw)
+        if (!parsed || typeof parsed !== 'object') return null
+        return { ...DEFAULT_AIME_CONFIG, ...parsed }
+    } catch {
+        return null
+    }
 }
 
 export function AimeSettings() {
@@ -35,18 +43,29 @@ export function AimeSettings() {
     const [config, setConfig] = useState<AIMEConfig>(() => loadConfig() ?? DEFAULT_AIME_CONFIG)
     const [loading, setLoading] = useState(true)
     const [saved, setSaved] = useState(false)
+    const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
     useEffect(() => {
         let cancelled = false
+        let timeoutId: ReturnType<typeof setTimeout> | null = null
         Promise.race([
             hardwareService.getHardwareInfo(),
-            new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), 5000))
+            new Promise<never>((_, reject) => {
+                timeoutId = setTimeout(() => reject(new Error('timeout')), 5000)
+            })
         ]).then(hw => {
             if (cancelled) return
             setHardware(hw)
             if (!loadConfig()) setConfig(recommendAIMESettings(hw))
-        }).catch(() => undefined).finally(() => { if (!cancelled) setLoading(false) })
-        return () => { cancelled = true }
+        }).catch(() => undefined).finally(() => {
+            if (timeoutId) clearTimeout(timeoutId)
+            if (!cancelled) setLoading(false)
+        })
+        return () => {
+            cancelled = true
+            if (timeoutId) clearTimeout(timeoutId)
+            if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+        }
     }, [])
 
     const set = (patch: Partial<AIMEConfig>) => setConfig(c => ({ ...c, ...patch }))
@@ -70,9 +89,18 @@ export function AimeSettings() {
     }
 
     const save = () => {
-        localStorage.setItem(KEY, JSON.stringify(config))
+        try {
+            localStorage.setItem(KEY, JSON.stringify(config))
+        } catch {
+            // Storage may be full or unavailable; still update UI gracefully.
+            return
+        }
         setSaved(true)
-        setTimeout(() => setSaved(false), 1800)
+        if (savedTimerRef.current) clearTimeout(savedTimerRef.current)
+        savedTimerRef.current = setTimeout(() => {
+            savedTimerRef.current = null
+            setSaved(false)
+        }, 1800)
     }
 
     if (loading) return <SettingsSection title="Local model memory"><Spinner label="Detecting hardware" /></SettingsSection>
@@ -134,7 +162,7 @@ export function AimeSettings() {
                 <SettingRow
                     label={`Layers on the graphics card: ${config.gpuLayers}`}
                     htmlFor="aime-layers"
-                    control={<input id="aime-layers" className="set-range" type="range" min={0} max={64} value={config.gpuLayers} onChange={e => set({ gpuLayers: Number(e.target.value) })} />}
+                    control={<input id="aime-layers" className="set-range" type="range" min={0} max={128} value={config.gpuLayers} onChange={e => set({ gpuLayers: Number(e.target.value) })} />}
                 />
             )}
             <SettingRow

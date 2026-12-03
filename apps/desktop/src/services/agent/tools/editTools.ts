@@ -5,9 +5,18 @@
  * undo the run) and reported as a diff for the chat.
  */
 import { cleanError, fail, type AgentTool, type ToolContext, type ToolOutcome } from './types'
-import { relativePath, resolvePath } from './paths'
+import { deleteKnownFile, hasKnownFile, isSameOrInside, relativePath, resolvePath, samePath } from './paths'
 import { diffLines } from './lineDiff'
 import { quickCheck } from '../diagnostics'
+import {
+    MAX_DIR_SNAPSHOT_FILES,
+    MAX_SNAPSHOT_BYTES,
+    getBoundCheckpoint,
+    inspectPathForCheckpoint,
+    recordAfter,
+    recordDeletedAfter,
+    recordMovedAfter
+} from '../checkpoints'
 
 const fsApi = () => {
     const fs = window.electronAPI?.fs
@@ -34,6 +43,11 @@ async function write(path: string, content: string, before: string | null, ctx: 
             return fail(`${relativePath(ctx.workspace, path)} changed on disk since it was read. Read the file again before retrying the edit.`)
         }
         return fail(cleanError(result?.error ?? 'Could not write the file.'))
+    }
+    const checkpoint = getBoundCheckpoint(ctx.checkpoint)
+    if (checkpoint) {
+        const savedContent = result.bom && !content.startsWith('\uFEFF') ? '\uFEFF' + content : content
+        recordAfter(checkpoint, path, savedContent, 'utf8')
     }
     ctx.knownFiles.add(path)
     if (typeof window !== 'undefined') {
@@ -108,7 +122,7 @@ async function planEdit(args: Record<string, unknown>, ctx: ToolContext): Promis
     let before: string | null
     try { before = await readIfExists(path) } catch (e) { return { error: cleanError(e) } }
     if (before === null) return { error: `${relativePath(ctx.workspace, path)} doesn't exist. Use write_file to create it.` }
-    if (!ctx.knownFiles.has(path)) return { error: 'Read the file with read_file before editing it, so the edit is based on its current content.' }
+    if (!hasKnownFile(ctx.knownFiles, path)) return { error: 'Read the file with read_file before editing it, so the edit is based on its current content.' }
 
     // Files with Windows line endings: match the model's \n text against \r\n.
     if (before.includes('\r\n') && !oldString.includes('\r\n')) {
@@ -143,14 +157,18 @@ export const writeFileTool: AgentTool = {
     async preview(args, ctx) {
         if (typeof args.content !== 'string') return null
         const path = resolvePath(ctx.workspace, args.path)
-        try { return diffDisplay(ctx, path, await readIfExists(path), args.content) } catch { return null }
+        try {
+            const before = await readIfExists(path)
+            if (before !== null && !hasKnownFile(ctx.knownFiles, path)) return null
+            return diffDisplay(ctx, path, before, args.content)
+        } catch { return null }
     },
     async execute(args, ctx) {
         const path = resolvePath(ctx.workspace, args.path)
         if (typeof args.content !== 'string') return fail('content must be a string with the whole file.')
         let before: string | null
         try { before = await readIfExists(path) } catch (e) { return fail(cleanError(e)) }
-        if (before !== null && !ctx.knownFiles.has(path)) {
+        if (before !== null && !hasKnownFile(ctx.knownFiles, path)) {
             return fail(`${relativePath(ctx.workspace, path)} already exists. Read it first, then use edit_file for changes or write_file to replace it.`)
         }
         return write(path, args.content, before, ctx, before === null ? 'Created' : 'Rewrote')
@@ -167,22 +185,42 @@ export const deletePathTool: AgentTool = {
         required: ['path']
     },
     title: (args, ws) => `Delete ${relativePath(ws, resolvePath(ws, args.path))}`,
+    async preview(args, ctx) {
+        const path = resolvePath(ctx.workspace, args.path)
+        if (ctx.workspace && samePath(path, ctx.workspace)) return null
+        const info = await inspectPathForCheckpoint(path)
+        if (!info.exists) return null
+        const rel = relativePath(ctx.workspace, path)
+        const warnings: string[] = []
+        if (info.exceedsBudget) warnings.push(`contains more than ${MAX_DIR_SNAPSHOT_FILES} files`)
+        if (info.oversizeCount > 0) {
+            const limitMb = Math.round(MAX_SNAPSHOT_BYTES / 1_000_000)
+            warnings.push(
+                info.isDirectory
+                    ? `${info.oversizeCount} file${info.oversizeCount === 1 ? '' : 's'} exceed${info.oversizeCount === 1 ? 's' : ''} the ${limitMb} MB undo limit`
+                    : `exceeds the ${limitMb} MB undo limit`
+            )
+        }
+        if (info.unreadableCount > 0) warnings.push(`${info.unreadableCount} unreadable folder${info.unreadableCount === 1 ? '' : 's'}`)
+        if (warnings.length > 0) {
+            return {
+                type: 'text',
+                text: `Delete ${rel}. Warning: ${warnings.join('; ')} — Undo will not be able to fully restore this deletion.`
+            }
+        }
+        return { type: 'deleted', path: rel }
+    },
     async execute(args, ctx) {
         const path = resolvePath(ctx.workspace, args.path)
-        if (ctx.workspace && path.replace(/[\\/]+$/, '') === ctx.workspace.replace(/[\\/]+$/, '')) return fail('Refusing to delete the whole workspace.')
+        if (ctx.workspace && samePath(path, ctx.workspace)) return fail('Refusing to delete the whole workspace.')
         const stat = await fsApi().stat(path)
         if (!stat?.success) return fail(`${relativePath(ctx.workspace, path)} doesn't exist.`)
         await ctx.checkpoint(path)
         const result = await fsApi().delete(path)
         if (!result?.success) return fail(cleanError(result?.error ?? 'Could not delete it.'))
-        if (stat.isDirectory) {
-            const prefix = `${path.replace(/[\\/]+$/, '')}/`
-            for (const known of [...ctx.knownFiles]) {
-                if (known === path || known.replace(/\\/g, '/').startsWith(prefix.replace(/\\/g, '/'))) ctx.knownFiles.delete(known)
-            }
-        } else {
-            ctx.knownFiles.delete(path)
-        }
+        const checkpoint = getBoundCheckpoint(ctx.checkpoint)
+        if (checkpoint) recordDeletedAfter(checkpoint, path, !!stat.isDirectory)
+        deleteKnownFile(ctx.knownFiles, path, !!stat.isDirectory)
         const rel = relativePath(ctx.workspace, path)
         return { content: `Deleted ${rel}.`, display: { type: 'deleted', path: rel } }
     }
@@ -210,17 +248,20 @@ export const movePathTool: AgentTool = {
         await ctx.checkpoint(to)
         const result = await fsApi().rename({ oldPath: from, newPath: to })
         if (!result?.success) return fail(cleanError(result?.error ?? 'Could not move it.'))
+        const checkpoint = getBoundCheckpoint(ctx.checkpoint)
+        if (checkpoint) await recordMovedAfter(checkpoint, from, to, !!stat.isDirectory)
         if (stat.isDirectory) {
             const normFrom = from.replace(/\\/g, '/').replace(/\/+$/, '')
-            const normTo = to.replace(/\\/g, '/').replace(/\/+$/, '')
+            const sep = to.includes('\\') && !to.includes('/') ? '\\' : '/'
+            const normTo = to.replace(/[\\/]+$/, '')
             for (const known of [...ctx.knownFiles]) {
-                const normKnown = known.replace(/\\/g, '/')
-                if (normKnown === normFrom || normKnown.startsWith(`${normFrom}/`)) {
+                if (isSameOrInside(from, known)) {
                     ctx.knownFiles.delete(known)
-                    ctx.knownFiles.add(normTo + normKnown.slice(normFrom.length))
+                    const rel = known.replace(/\\/g, '/').slice(normFrom.length).replace(/^\/+/, '')
+                    ctx.knownFiles.add(rel ? `${normTo}${sep}${rel.split('/').join(sep)}` : normTo)
                 }
             }
-        } else if (ctx.knownFiles.delete(from)) {
+        } else if (deleteKnownFile(ctx.knownFiles, from, false)) {
             ctx.knownFiles.add(to)
         }
         const display = { type: 'moved' as const, from: relativePath(ctx.workspace, from), to: relativePath(ctx.workspace, to) }

@@ -35,10 +35,13 @@ const EXT_TO_LANG: Record<string, string> = {
 // Common AST node types for symbols across supported languages
 const SYMBOL_TYPES = new Set([
     'class_declaration',
+    'class_definition', // Python
     'function_declaration',
     'method_definition',
+    'method_declaration', // Go
     'interface_declaration',
     'type_alias_declaration',
+    'type_spec', // Go
     'function_definition', // Python
     'function_item',
     'struct_item',
@@ -128,7 +131,7 @@ class TreeSitterService {
 
             if (SYMBOL_TYPES.has(node.type)) {
                 const nameNode = node.childForFieldName('name') ||
-                    node.children.find((c: any) => c.type === 'identifier')
+                    node.children.find((c: any) => c.type === 'identifier' || c.type === 'type_identifier' || c.type === 'field_identifier')
 
                 if (nameNode) {
                     symbols.push({
@@ -149,13 +152,11 @@ class TreeSitterService {
             }
         }
 
-        visit()
-
         try {
-            cursor.delete()
-            tree.delete()
-        } catch {
-            // Ignore cleanup errors
+            visit()
+        } finally {
+            try { cursor.delete() } catch { /* Ignore cleanup errors */ }
+            try { tree.delete() } catch { /* Ignore cleanup errors */ }
         }
 
         return symbols

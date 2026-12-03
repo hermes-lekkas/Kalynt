@@ -82,8 +82,8 @@ function coerce(tool: AgentTool, args: Record<string, unknown>): Record<string, 
     return out
 }
 
-export async function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutcome> {
-    const tool = byName.get(name)
+export async function runTool(name: string, args: Record<string, unknown>, ctx: ToolContext, overrideTool?: AgentTool): Promise<ToolOutcome> {
+    const tool = overrideTool ?? byName.get(name)
     if (!tool) return { content: `Unknown tool "${name}". Available tools: ${AGENT_TOOLS.map(t => t.name).join(', ')}.`, isError: true }
     const problem = validateArguments(tool, args)
     if (problem) return { content: `${problem} Check the ${name} parameters and try again.`, isError: true }

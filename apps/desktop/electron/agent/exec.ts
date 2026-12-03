@@ -17,6 +17,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { StringDecoder } from 'node:string_decoder'
 import type { IpcMain, WebContents } from 'electron'
 import treeKill from 'tree-kill'
 import { buildEnhancedPath, getDefaultShell } from '../terminal/terminalEnv'
@@ -40,6 +41,7 @@ interface Job {
     finishedAt?: number
     evictTimer?: ReturnType<typeof setTimeout>
     done: Promise<void>
+    forceFinish: () => void
 }
 
 const jobs = new Map<string, Job>()
@@ -103,17 +105,72 @@ function agentEnv(): NodeJS.ProcessEnv {
 // eslint-disable-next-line no-control-regex
 const ANSI = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07]*\x07/g
 
+const KILL_FINISH_GRACE_MS = 1500
+
 function kill(job: Job): Promise<void> {
     if (!job.running || !job.proc.pid) return Promise.resolve()
-    return new Promise(resolve => treeKill(job.proc.pid!, 'SIGKILL', () => resolve()))
+    const pid = job.proc.pid
+    if (process.platform !== 'win32') {
+        try {
+            process.kill(-pid, 'SIGKILL')
+        } catch {
+            // Process group may already be gone; fall through to treeKill.
+        }
+    }
+    return new Promise(resolve => {
+        let settled = false
+        const settle = () => {
+            if (settled) return
+            settled = true
+            clearTimeout(fallbackTimer)
+            // Bounded finish fallback so reparented grandchildren holding stdout/stderr
+            // pipes open can never cause `agent:exec` to hang indefinitely.
+            if (job.running) {
+                const grace = setTimeout(() => {
+                    if (job.running) job.forceFinish()
+                }, KILL_FINISH_GRACE_MS)
+                grace.unref?.()
+            }
+            resolve()
+        }
+        const fallbackTimer = setTimeout(settle, 3000)
+        fallbackTimer.unref?.()
+        treeKill(pid, 'SIGKILL', () => settle())
+    })
 }
 
 function start(id: string, command: string, cwd: string, sender: WebContents): Job {
     const { file, args } = shellInvocation(command)
     const proc = spawn(file, args, { cwd, env: agentEnv(), stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32' })
-    const job: Job = { proc, output: '', readFrom: 0, exitCode: null, running: true, startedAt: Date.now(), done: Promise.resolve() }
-    const onData = (chunk: Buffer) => {
-        const text = chunk.toString('utf8').replace(ANSI, '').replace(/\r(?!\n)/g, '\n')
+    let resolveDone!: () => void
+    let doneSettled = false
+    const done = new Promise<void>(resolve => { resolveDone = resolve })
+    const stdoutDecoder = new StringDecoder('utf8')
+    const stderrDecoder = new StringDecoder('utf8')
+
+    const job: Job = {
+        proc,
+        output: '',
+        readFrom: 0,
+        exitCode: null,
+        running: true,
+        startedAt: Date.now(),
+        done,
+        forceFinish: () => {
+            if (doneSettled) return
+            doneSettled = true
+            job.running = false
+            job.exitCode = job.exitCode ?? 137
+            proc.stdout?.destroy()
+            proc.stderr?.destroy()
+            scheduleEviction(id, job)
+            resolveDone()
+        }
+    }
+
+    const pushText = (raw: string) => {
+        if (!raw) return
+        const text = raw.replace(ANSI, '').replace(/\r(?!\n)/g, '\n')
         job.output += text
         if (job.output.length > MAX_BUFFER) {
             const cut = job.output.length - MAX_BUFFER
@@ -122,23 +179,32 @@ function start(id: string, command: string, cwd: string, sender: WebContents): J
         }
         if (!sender.isDestroyed()) sender.send('agent:exec-output', { id, data: text })
     }
-    proc.stdout?.on('data', onData)
-    proc.stderr?.on('data', onData)
-    job.done = new Promise(resolve => {
-        proc.on('error', error => {
-            job.output += `\n${error.message}\n`
-            job.running = false
-            job.exitCode = job.exitCode ?? 127
-            scheduleEviction(id, job)
-            resolve()
-        })
-        proc.on('close', code => {
-            job.running = false
-            job.exitCode = code ?? job.exitCode ?? 1
-            scheduleEviction(id, job)
-            resolve()
-        })
+
+    proc.stdout?.on('data', (chunk: Buffer) => pushText(stdoutDecoder.write(chunk)))
+    proc.stdout?.on('end', () => pushText(stdoutDecoder.end()))
+    proc.stderr?.on('data', (chunk: Buffer) => pushText(stderrDecoder.write(chunk)))
+    proc.stderr?.on('end', () => pushText(stderrDecoder.end()))
+
+    proc.on('error', error => {
+        if (doneSettled) return
+        doneSettled = true
+        job.output += `\n${error.message}\n`
+        job.running = false
+        job.exitCode = job.exitCode ?? 127
+        scheduleEviction(id, job)
+        resolveDone()
     })
+    proc.on('close', code => {
+        if (doneSettled) return
+        doneSettled = true
+        pushText(stdoutDecoder.end())
+        pushText(stderrDecoder.end())
+        job.running = false
+        job.exitCode = code ?? job.exitCode ?? 1
+        scheduleEviction(id, job)
+        resolveDone()
+    })
+
     deleteJob(id)
     jobs.set(id, job)
     return job

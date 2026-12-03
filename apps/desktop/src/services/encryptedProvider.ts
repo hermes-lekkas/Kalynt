@@ -12,8 +12,7 @@ import {
     verifyUpdate,
     setHmacKey,
     cleanupRoom as cleanupIntegrity,
-    isIntegrityEnabled,
-    hasIntegrityHeader
+    isIntegrityEnabled
 } from './updateIntegrityService'
 
 const ALGORITHM = 'AES-GCM'
@@ -112,10 +111,24 @@ export interface RoomEncryptionState {
 
 const roomStates = new Map<string, RoomEncryptionState>()
 
+interface InFlightInit {
+    password: string
+    saltKey: string
+    promise: Promise<Uint8Array>
+}
+
+const inFlightInits = new Map<string, InFlightInit>()
+
+function saltToKey(salt?: Uint8Array): string {
+    if (!salt || salt.length === 0) return ''
+    return Array.from(salt.slice(0, 16)).map(b => b.toString(16).padStart(2, '0')).join('')
+}
+
 /**
  * Initialize encryption and HMAC integrity verification for a room.
  * Synchronizes the exact same deterministic key bundle across `encryptedProvider`,
  * `encryptionService`, and `updateIntegrityService`.
+ * Coalesces concurrent calls for the same `(roomId, password, salt)` onto a single in-flight promise.
  */
 export async function initializeRoomEncryption(
     roomId: string,
@@ -123,6 +136,14 @@ export async function initializeRoomEncryption(
     existingSalt?: Uint8Array
 ): Promise<Uint8Array> {
     const keyId = normalizeRoomId(roomId)
+    const saltKey = saltToKey(existingSalt)
+    const existing = inFlightInits.get(keyId)
+    if (existing && existing.password === password && existing.saltKey === saltKey) {
+        return existing.promise
+    }
+
+    encryptionService.markRoomActive(keyId)
+
     const state: RoomEncryptionState = {
         enabled: true,
         key: null,
@@ -142,23 +163,36 @@ export async function initializeRoomEncryption(
 
     state.pendingKey = derivePromise.then(r => r.aesKey)
 
-    try {
-        const { aesKey, hmacKey, salt } = await derivePromise
-        // Only commit if this state is still the active state for the room
-        if (roomStates.get(keyId) === state) {
-            state.key = aesKey
-            state.pendingKey = null
-            roomSalts.set(keyId, salt)
-            setHmacKey(keyId, hmacKey)
+    const runPromise = (async () => {
+        try {
+            const { aesKey, hmacKey, salt } = await derivePromise
+            // Only commit if this state is still the active state for the room
+            if (roomStates.get(keyId) === state) {
+                state.key = aesKey
+                state.pendingKey = null
+                roomSalts.set(keyId, salt)
+                setHmacKey(keyId, hmacKey)
+                encryptionService.markRoomActive(keyId)
+            }
+            console.log(`[Encryption] Room ${keyId} encryption and integrity initialized`)
+            return salt
+        } catch (error) {
+            if (roomStates.get(keyId) === state) {
+                state.pendingKey = null
+            }
+            throw error
         }
-        console.log(`[Encryption] Room ${keyId} encryption and integrity initialized`)
-        return salt
-    } catch (error) {
-        if (roomStates.get(keyId) === state) {
-            state.pendingKey = null
+    })()
+
+    const entry: InFlightInit = { password, saltKey, promise: runPromise }
+    inFlightInits.set(keyId, entry)
+    void runPromise.finally(() => {
+        if (inFlightInits.get(keyId) === entry) {
+            inFlightInits.delete(keyId)
         }
-        throw error
-    }
+    })
+
+    return runPromise
 }
 
 /**
@@ -166,6 +200,7 @@ export async function initializeRoomEncryption(
  */
 export function disableRoomEncryption(roomId: string): void {
     const keyId = normalizeRoomId(roomId)
+    inFlightInits.delete(keyId)
     roomStates.delete(keyId)
     roomSalts.delete(keyId)
     for (const cacheKey of Array.from(derivedKeys.keys())) {
@@ -174,6 +209,7 @@ export function disableRoomEncryption(roomId: string): void {
         }
     }
     cleanupIntegrity(keyId)
+    encryptionService.markRoomInactive(keyId)
     encryptionService.clearRoomKey(keyId)
     console.log(`[Encryption] Room ${keyId} encryption disabled`)
 }
@@ -234,7 +270,7 @@ export async function decryptRoomMessage(
         if (data.length < 12 + 16) throw new Error('Invalid encrypted message')
         const decrypted = await decryptUpdate(data, state.key)
 
-        if (isIntegrityEnabled(keyId) && hasIntegrityHeader(decrypted)) {
+        if (isIntegrityEnabled(keyId)) {
             const verified = await verifyUpdate(keyId, decrypted)
             if (!verified || !verified.verified) {
                 console.error('[Encryption] Integrity verification failed - rejecting update')

@@ -1,142 +1,123 @@
-/*
- * SPDX-License-Identifier: AGPL-3.0-only
- *
- * Kalynt design tokens.
- * Graphite surfaces carry no meaning; colour is reserved for meaning:
- *   violet → magenta  = the agent (and the brand mark)
- *   peer hues         = people in the workspace
- *   status hues       = state (success, warning, danger, info)
- */
+/* SPDX-License-Identifier: AGPL-3.0-only */
 
-:root,
-:root[data-theme='dark'] {
+:root, [data-palette] {
     color-scheme: dark;
+    --bg: #191c18;
+    --surface: #20251e;
+    --sidebar: #212720;
+    --raised: #272d23;
+    --hover: #2b3328;
+    --active: #303d2a;
+    --line: #37402f;
+    --line-strong: #78866e;
+    --scrim: rgba(0, 0, 0, 0.60);
 
-    /* Surfaces — crisp 3-tier graphite hierarchy with subtle violet undertone */
-    --bg: #121117;            /* editor, terminal, deep canvas */
-    --surface: #17161d;       /* titlebar, side panels, status bar */
-    --raised: #1f1e27;        /* inputs, menus, popovers, cards */
-    --hover: #282732;
-    --active: #32303e;
-    --line: #272630;          /* hairlines between regions */
-    --line-strong: #3a3847;   /* control borders */
-    --scrim: rgba(7, 6, 11, 0.64);
+    --text: #f5f5f0;
+    --text-2: #d2d6cb;
+    --text-3: #a8afa0;
+    --text-4: #a8afa0;
+    --primary: #f5f5f0;
+    --primary-hover: #fff;
+    --on-primary: #20251e;
 
-    /* Floating glass & specular highlights */
-    --glass-bg: rgba(31, 30, 39, 0.88);
-    --glass-surface: rgba(23, 22, 29, 0.9);
-    --glass-blur: blur(12px);
-    --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.06);
-    --rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+    --agent: #c5ef8b;
+    --agent-solid: #44602d;
+    --agent-soft: color-mix(in srgb, var(--agent) 12%, transparent);
+    --agent-line: color-mix(in srgb, var(--agent) 42%, transparent);
+    --focus: var(--agent);
 
-    /* Text — WCAG AA readable across all tiers */
-    --text: #f0eef6;
-    --text-2: #bcb9ca;
-    --text-3: #9c98ad;
-    --text-4: #88849c;
+    --success: #79d9aa;
+    --warning: #eac075;
+    --danger: #ff9098;
+    --info: #9fbeee;
+    --success-soft: color-mix(in srgb, var(--success) 14%, transparent);
+    --warning-soft: color-mix(in srgb, var(--warning) 14%, transparent);
+    --danger-soft: color-mix(in srgb, var(--danger) 14%, transparent);
+    --info-soft: color-mix(in srgb, var(--info) 14%, transparent);
+    --diff-add: var(--success-soft);
+    --diff-remove: var(--danger-soft);
 
-    /* Neutral primary (buttons that commit an action) */
-    --primary: #f0eef6;
-    --primary-hover: #ffffff;
-    --on-primary: #121117;
+    --peer-1: #66ccbf;
+    --peer-2: #edb56a;
+    --peer-3: #8fbafa;
+    --peer-4: #a8ce79;
+    --peer-5: #ef9bac;
+    --peer-6: #f4ad83;
+    --peer-7: #cfa6ea;
 
-    /* Brand / agent */
-    --violet: #8b6cff;
-    --magenta: #e5489c;
-    --agent: #a48dff;                 /* agent text, icons, links */
-    --agent-solid: #7352f5;           /* agent fills with white text */
-    --agent-soft: rgba(139, 108, 255, 0.14);
-    --agent-line: rgba(139, 108, 255, 0.38);
-    --brand-gradient: linear-gradient(90deg, #8b6cff 0%, #b85ad0 55%, #e5489c 100%);
-    --focus: #a48dff;
-
-    /* Status */
-    --success: #4cc38a;
-    --success-soft: rgba(76, 195, 138, 0.14);
-    --warning: #e9b44c;
-    --warning-soft: rgba(233, 180, 76, 0.14);
-    --danger: #f0616d;
-    --danger-soft: rgba(240, 97, 109, 0.14);
-    --info: #6fa8f5;
-    --info-soft: rgba(111, 168, 245, 0.14);
-
-    /* Git / diff */
-    --diff-add: rgba(76, 195, 138, 0.14);
-    --diff-remove: rgba(240, 97, 109, 0.14);
-
-    /* Peers — assigned per user, never decorative */
-    --peer-1: #3cc6b5;
-    --peer-2: #f0b44c;
-    --peer-3: #5ab0f0;
-    --peer-4: #9bd35a;
-    --peer-5: #f07a8c;
-    --peer-6: #f0955a;
-    --peer-7: #c792ea;
-
-    --shadow-pop: 0 12px 32px rgba(0, 0, 0, 0.56), 0 0 0 1px var(--line-strong), var(--rim-light);
-    --shadow-dialog: 0 28px 72px rgba(0, 0, 0, 0.68), 0 0 0 1px var(--line-strong), var(--rim-light);
+    --glass-bg: var(--raised);
+    --glass-surface: var(--surface);
+    --glass-blur: none;
+    --rim-light: inset 0 0 0 transparent;
+    --rim-subtle: var(--rim-light);
+    --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.32);
+    --shadow-dialog: 0 16px 42px rgba(0, 0, 0, 0.36);
 }
 
-:root[data-theme='light'] {
+:root[data-theme='light'], [data-palette='light'] {
     color-scheme: light;
+    --bg: #fcfcf8;
+    --surface: #f5f5f0;
+    --sidebar: #eceee5;
+    --raised: #fff;
+    --hover: #e7e9df;
+    --active: #e4ebd9;
+    --line: #d9dcd1;
+    --line-strong: #7b846f;
+    --scrim: rgba(30, 34, 28, 0.30);
 
-    /* Crisp 3-tier daylight counterpart */
-    --bg: #ffffff;
-    --surface: #f6f5f9;
-    --raised: #ffffff;
-    --hover: #edecef;
-    --active: #e4e2ec;
-    --line: #e2e0ea;
-    --line-strong: #c8c5d5;
-    --scrim: rgba(24, 22, 34, 0.34);
+    --text: #20221f;
+    --text-2: #41483a;
+    --text-3: #59624f;
+    --text-4: #59624f;
+    --primary: #20221f;
+    --primary-hover: #353933;
+    --on-primary: #f5f5f0;
 
-    --glass-bg: rgba(255, 255, 255, 0.88);
-    --glass-surface: rgba(246, 245, 249, 0.92);
-    --glass-blur: blur(12px);
-    --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.88);
-    --rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.65);
+    --agent: #4f682f;
+    --agent-solid: #4f682f;
+    --success: #236447;
+    --warning: #845700;
+    --danger: #a72d3d;
+    --info: #2e579a;
+    --peer-1: #256e64;
+    --peer-2: #865800;
+    --peer-3: #315c9c;
+    --peer-4: #4f652c;
+    --peer-5: #a13e5a;
+    --peer-6: #98451e;
+    --peer-7: #774795;
 
-    /* Text — WCAG AA readable across all tiers */
-    --text: #191821;
-    --text-2: #434054;
-    --text-3: #5b576e;
-    --text-4: #6c6880;
+    --shadow-pop: 0 8px 24px rgba(32, 34, 31, 0.14);
+    --shadow-dialog: 0 16px 42px rgba(32, 34, 31, 0.18);
+}
 
-    --primary: #191821;
-    --primary-hover: #000000;
-    --on-primary: #ffffff;
+:root[data-theme='black'], [data-palette='black'] {
+    --bg: #101110;
+    --surface: #181918;
+    --sidebar: #171817;
+    --raised: #222422;
+    --hover: #2b2d2b;
+    --active: #333833;
+    --line: #333633;
+    --line-strong: #747b73;
+    --text-3: #afb5ad;
+    --text-4: #afb5ad;
+    --on-primary: #181918;
+}
 
-    --violet: #6a4be8;
-    --magenta: #c42f7f;
-    --agent: #5b3dd9;
-    --agent-solid: #5b3dd9;
-    --agent-soft: rgba(106, 75, 232, 0.1);
-    --agent-line: rgba(106, 75, 232, 0.35);
-    --brand-gradient: linear-gradient(90deg, #6a4be8 0%, #9a3fb8 55%, #c42f7f 100%);
-    --focus: #6a4be8;
-
-    --success: #1f8f5c;
-    --success-soft: rgba(31, 143, 92, 0.1);
-    --warning: #a86a00;
-    --warning-soft: rgba(168, 106, 0, 0.1);
-    --danger: #c9303e;
-    --danger-soft: rgba(201, 48, 62, 0.1);
-    --info: #2563c9;
-    --info-soft: rgba(37, 99, 201, 0.1);
-
-    --diff-add: rgba(31, 143, 92, 0.12);
-    --diff-remove: rgba(201, 48, 62, 0.12);
-
-    --peer-1: #0f9686;
-    --peer-2: #b77d0f;
-    --peer-3: #2a7fc4;
-    --peer-4: #5c9a1c;
-    --peer-5: #c8445a;
-    --peer-6: #c3601f;
-    --peer-7: #9152c4;
-
-    --shadow-pop: 0 12px 32px rgba(24, 18, 52, 0.14), 0 0 0 1px var(--line-strong), var(--rim-light);
-    --shadow-dialog: 0 28px 72px rgba(24, 18, 52, 0.2), 0 0 0 1px var(--line-strong), var(--rim-light);
+:root[data-theme='amoled'], [data-palette='amoled'] {
+    --bg: #000;
+    --surface: #0c0d0c;
+    --sidebar: #080908;
+    --raised: #161816;
+    --hover: #202320;
+    --active: #2c312c;
+    --line: #2b2e2b;
+    --line-strong: #737c72;
+    --text-3: #afb5ad;
+    --text-4: #afb5ad;
+    --on-primary: #0c0d0c;
 }
 
 :root {
@@ -183,9 +164,9 @@
     --titlebar-h: 40px;
     --statusbar-h: 24px;
     --activitybar-w: 44px;
-    --control-h: 30px;
+    --control-h: 32px;
     --control-h-sm: 24px;
-    --row-h: 26px;
+    --row-h: 28px;
 
     /* Motion — only in answer to an action */
     --ease: cubic-bezier(0.2, 0.8, 0.2, 1);

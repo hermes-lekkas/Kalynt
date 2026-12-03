@@ -127,3 +127,16 @@
     color: var(--text-3);
     font-size: var(--fs-xs);
 }
+
+.team-chat__folder {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-5);
+    border-bottom: 1px solid var(--line);
+    color: var(--text-2);
+    font-size: var(--fs-sm);
+}
+
+.team-chat__folder > span { flex: 1 1 160px; }

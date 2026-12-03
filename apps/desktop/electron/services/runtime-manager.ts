@@ -9,6 +9,7 @@ import path from 'path'
 import fs from 'fs'
 import { execFile } from 'child_process'
 import { validatePath } from '../utils/pathValidator'
+import { safeEnv } from '../handlers/code-exec/binaries'
 import { downloadFile, type DownloadProgress } from './runtimes/http'
 import { installableRuntimes, resolveSource, type RuntimeSource } from './runtimes/sources'
 import { extractArchive, findBinDir, makeExecutable, runRustup, rustupInstallerFilename, versionOf } from './runtimes/installer'
@@ -36,6 +37,7 @@ const VERSION_COMMANDS: Record<string, string[]> = {
 export class RuntimeManager {
     private readonly runtimesDir: string
     private readonly pending = new Map<string, RuntimeSource>()
+    private readonly inFlight = new Set<string>()
 
     constructor(runtimesDir: string) {
         this.runtimesDir = runtimesDir
@@ -58,8 +60,13 @@ export class RuntimeManager {
     }
 
     async downloadRuntime(runtimeId: string, onProgress: (p: DownloadProgress) => void, onLog?: Log): Promise<{ success: boolean; path?: string; error?: string }> {
+        let safeId = ''
         try {
-            const safeId = this.assertValidRuntimeId(runtimeId)
+            safeId = this.assertValidRuntimeId(runtimeId)
+            if (this.inFlight.has(safeId)) {
+                return { success: false, error: `${safeId} is already downloading or installing` }
+            }
+            this.inFlight.add(safeId)
             const source = await resolveSource(safeId)
             this.pending.set(safeId, source)
             onLog?.(`Downloading ${safeId} ${source.version}`)
@@ -67,12 +74,14 @@ export class RuntimeManager {
             fs.mkdirSync(downloads, { recursive: true })
             const downloadName = source.installer ? rustupInstallerFilename() : `${safeId}.download`
             const dest = validatePath(downloads, downloadName)
-            await downloadFile(source.url, dest, onProgress)
+            await downloadFile(source.url, dest, onProgress, undefined, source.sha256)
             return { success: true, path: dest }
         } catch (error) {
             const message = error instanceof Error ? error.message : String(error)
             onLog?.(`Download failed: ${message}`)
             return { success: false, error: message }
+        } finally {
+            if (safeId) this.inFlight.delete(safeId)
         }
     }
 
@@ -121,7 +130,8 @@ export class RuntimeManager {
 
             const binDir = findBinDir(installPath, source.exe)
             if (!binDir) throw new Error(`Couldn't find ${source.exe} in the downloaded files`)
-            const exe = fs.readdirSync(binDir).find(f => f === source.exe || f.startsWith(`${source.exe}.`)) ?? source.exe
+            const expectedNames = new Set([source.exe, `${source.exe}.exe`, `${source.exe}.cmd`, `${source.exe}.bat`])
+            const exe = fs.readdirSync(binDir).find(f => expectedNames.has(f)) ?? source.exe
             makeExecutable(path.join(binDir, exe))
             if (safeId === 'java') env = { JAVA_HOME: path.dirname(binDir) }
 
@@ -178,10 +188,14 @@ export class RuntimeManager {
         const command = VERSION_COMMANDS[runtimeId]
         if (!command) return { isInstalled: false }
         return new Promise(resolve => {
-            // Windows tools are often .cmd shims, which only start through the shell. The command is from the table above.
-            execFile(command[0], command.slice(1), { timeout: 8000, windowsHide: true, shell: process.platform === 'win32' }, (error, stdout, stderr) => {
+            const isWin = process.platform === 'win32'
+            const isErlangOnWin = isWin && runtimeId === 'erlang'
+            const cmd = isErlangOnWin ? ['erl', '-version'] : command
+            execFile(cmd[0], cmd.slice(1), { timeout: 8000, windowsHide: true, env: safeEnv(), shell: isWin }, (error, stdout, stderr) => {
                 if (error) return resolve({ isInstalled: false })
-                const version = /(\d+\.\d+(?:\.\d+)?)/.exec(`${stdout}${stderr}`)?.[1]
+                const combined = `${stdout}${stderr}`
+                const version = /(\d+\.\d+(?:\.\d+)?)/.exec(combined)?.[1]
+                    ?? (runtimeId === 'erlang' ? /(\d+)/.exec(combined)?.[1] : undefined)
                 resolve({ isInstalled: true, version: version ?? 'installed', managedByKalynt: false })
             })
         })

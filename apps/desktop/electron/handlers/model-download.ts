@@ -6,11 +6,13 @@
  * for an installed one. Pausing keeps the .part file and a later download
  * resumes it with a Range request.
  */
+import crypto from 'crypto'
 import fs from 'fs'
-import http, { type ClientRequest } from 'http'
+import http, { type ClientRequest, type IncomingMessage } from 'http'
 import https from 'https'
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
+import path from 'path'
 import type { BrowserWindow as BrowserWindowType } from 'electron'
 import { validatePath } from '../utils/pathValidator'
 import { sendToWindow } from '../utils/window'
@@ -35,11 +37,13 @@ interface DownloadOptions {
     url: string
     filename: string
     expectedSize: number
+    expectedSha256?: string
 }
 
 interface DownloadResult {
     success: boolean
     path?: string
+    verified?: boolean
     error?: string
     paused?: boolean
     canceled?: boolean
@@ -48,6 +52,7 @@ interface DownloadResult {
 const MAX_REDIRECTS = 5
 const IDLE_TIMEOUT_MS = 60_000
 const PROGRESS_INTERVAL_MS = 500
+const GGUF_MAGIC = Buffer.from([0x47, 0x47, 0x55, 0x46]) // "GGUF"
 
 const sizeOf = (file: string) => {
     try { return fs.statSync(file).size } catch { return 0 }
@@ -55,6 +60,48 @@ const sizeOf = (file: string) => {
 
 function removeQuietly(file: string) {
     fs.promises.rm(file, { force: true }).catch(err => console.warn('[Download] Could not remove', file, err))
+}
+
+async function verifyGgufMagic(filePath: string): Promise<boolean> {
+    let fh: fs.promises.FileHandle | null = null
+    try {
+        fh = await fs.promises.open(filePath, 'r')
+        const header = Buffer.alloc(4)
+        const { bytesRead } = await fh.read(header, 0, 4, 0)
+        return bytesRead === 4 && header.equals(GGUF_MAGIC)
+    } catch {
+        return false
+    } finally {
+        await fh?.close().catch(() => {})
+    }
+}
+
+async function sha256File(filePath: string): Promise<string> {
+    return new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256')
+        const stream = fs.createReadStream(filePath)
+        stream.on('data', chunk => hash.update(chunk))
+        stream.on('end', () => resolve(hash.digest('hex')))
+        stream.on('error', reject)
+    })
+}
+
+function readEtag(etagPath: string): string | null {
+    try {
+        const raw = fs.readFileSync(etagPath, 'utf8').trim()
+        return raw && !/[\r\n]/.test(raw) ? raw : null
+    } catch {
+        return null
+    }
+}
+
+function writeEtag(etagPath: string, etag: string | undefined): void {
+    const clean = typeof etag === 'string' ? etag.trim() : ''
+    if (clean && !/[\r\n]/.test(clean)) {
+        fs.promises.writeFile(etagPath, clean, 'utf8').catch(() => {})
+    } else {
+        removeQuietly(etagPath)
+    }
 }
 
 function isPrivateV4(address: string): boolean {
@@ -157,7 +204,7 @@ export function registerModelDownloadHandlers(
     const allowLocalTestServer = handlerOptions?.allowLocalTestServer === true
 
     ipcMain.handle('download-model', async (_event, options: DownloadOptions): Promise<DownloadResult> => {
-        const { modelId, filename, expectedSize } = options
+        const { modelId, filename, expectedSize, expectedSha256 } = options ?? {}
 
         if (activeDownloads.has(modelId)) {
             return { success: false, error: 'This model is already downloading' }
@@ -165,19 +212,50 @@ export function registerModelDownloadHandlers(
         if (typeof options?.url !== 'string' || !options.url.trim()) {
             return { success: false, error: 'Invalid download URL' }
         }
+        if (
+            typeof filename !== 'string'
+            || !filename
+            || path.basename(filename) !== filename
+            || ['', '.', '..'].includes(filename)
+            || /[/\\]/.test(filename)
+        ) {
+            return { success: false, error: 'Invalid model filename' }
+        }
+
+        let initialValidated: { parsedUrl: URL; addresses: ResolvedAddress[] }
         try {
-            await validateDownloadUrl(options.url, allowLocalTestServer)
+            initialValidated = await validateDownloadUrl(options.url, allowLocalTestServer)
         } catch (err) {
             return { success: false, error: err instanceof Error ? err.message : 'Invalid download URL' }
         }
 
+        const modelsDir = getModelsDir()
         let destPath: string
         try {
-            destPath = validatePath(getModelsDir(), filename)
+            destPath = validatePath(modelsDir, filename)
         } catch {
             return { success: false, error: 'Invalid model filename' }
         }
         const partPath = `${destPath}.part`
+        const etagPath = `${partPath}.etag`
+
+        // Check available disk space before starting or resuming a download.
+        try {
+            await fs.promises.mkdir(modelsDir, { recursive: true })
+            const stats = await fs.promises.statfs(modelsDir)
+            const freeBytes = Number(stats.bavail) * Number(stats.bsize)
+            const existingBytes = sizeOf(partPath)
+            const remainingBytes = Math.max(0, (Number(expectedSize) || 0) - existingBytes)
+            const margin = remainingBytes > 1024 * 1024 ? Math.min(100 * 1024 * 1024, Math.floor(remainingBytes * 0.05)) : 0
+            if (remainingBytes > 0 && Number.isFinite(freeBytes) && freeBytes < remainingBytes + margin) {
+                const needMB = Math.ceil((remainingBytes + margin) / 1048576)
+                const freeMB = Math.floor(freeBytes / 1048576)
+                return { success: false, error: `Not enough free disk space (need about ${needMB} MB, ${freeMB} MB available).` }
+            }
+        } catch {
+            // statfs may be unsupported on some virtual filesystems; proceed with download.
+        }
+
         partFiles.set(modelId, partPath)
 
         // Older versions wrote straight to the final name. Adopt such a file as
@@ -188,8 +266,10 @@ export function registerModelDownloadHandlers(
 
         return new Promise<DownloadResult>(resolve => {
             let request: ClientRequest | null = null
+            let activeResponse: IncomingMessage | null = null
             let file: fs.WriteStream | null = null
             let settled = false
+            let completing = false
             let stopReason: StopReason | null = null
             let redirects = 0
 
@@ -205,7 +285,10 @@ export function registerModelDownloadHandlers(
             const fail = (error: string) => {
                 if (stopReason === 'canceled') {
                     partFiles.delete(modelId)
-                    finish({ success: false, canceled: true }, () => removeQuietly(partPath))
+                    finish({ success: false, canceled: true }, () => {
+                        removeQuietly(partPath)
+                        removeQuietly(etagPath)
+                    })
                 } else if (stopReason === 'paused') {
                     finish({ success: false, paused: true })
                 } else {
@@ -215,25 +298,31 @@ export function registerModelDownloadHandlers(
 
             activeDownloads.set(modelId, {
                 stop: reason => {
+                    if (settled || completing) return
                     stopReason = reason
+                    if (activeResponse && file) {
+                        try { activeResponse.unpipe(file) } catch { /* ignore */ }
+                    }
+                    activeResponse?.destroy()
                     request?.destroy()
                     fail(reason)
                 }
             })
 
-            const get = (url: string) => {
+            const get = (url: string, prevalidated?: { parsedUrl: URL; addresses: ResolvedAddress[] }) => {
                 void (async () => {
                     if (settled) return
                     let parsedUrl: URL
                     let addresses: ResolvedAddress[]
                     try {
-                        ({ parsedUrl, addresses } = await validateDownloadUrl(url, allowLocalTestServer))
+                        ({ parsedUrl, addresses } = prevalidated ?? await validateDownloadUrl(url, allowLocalTestServer))
                     } catch (err) {
                         return fail(err instanceof Error ? err.message : 'Invalid download URL or redirect protocol')
                     }
                     if (settled) return
 
                     const startByte = sizeOf(partPath)
+                    const savedEtag = startByte > 0 ? readEtag(etagPath) : null
                     const client = parsedUrl.protocol === 'https:' ? https : http
                     const pinnedLookup = (_hostname: string, opts: unknown, cb?: (...args: any[]) => void) => {
                         const callback = typeof opts === 'function' ? (opts as (...args: any[]) => void) : cb!
@@ -246,13 +335,19 @@ export function registerModelDownloadHandlers(
                     }
 
                     const host = parsedUrl.hostname.replace(/^\[|\]$/g, '')
+                    const headers: Record<string, string> = {}
+                    if (startByte > 0) {
+                        headers.Range = `bytes=${startByte}-`
+                        if (savedEtag) headers['If-Range'] = savedEtag
+                    }
                     const reqOptions: https.RequestOptions = {
-                        headers: startByte > 0 ? { Range: `bytes=${startByte}-` } : {},
+                        headers,
                         lookup: pinnedLookup as any,
                         ...(parsedUrl.protocol === 'https:' && !isIP(host) ? { servername: host } : {})
                     }
 
                     request = client.get(parsedUrl, reqOptions, response => {
+                        activeResponse = response
                         const status = response.statusCode ?? 0
 
                         if ([301, 302, 303, 307, 308].includes(status) && response.headers.location) {
@@ -266,7 +361,7 @@ export function registerModelDownloadHandlers(
                         if (status === 416 && startByte > 0) {
                             response.resume()
                             const total = /^bytes \*\/(\d+)$/i.exec(response.headers['content-range'] || '')
-                            if (total && Number(total[1]) === startByte) return complete(startByte)
+                            if (total && Number(total[1]) === startByte) return complete(startByte, startByte)
                             return fail('The server rejected the partial download. Cancel it and start again.')
                         }
 
@@ -275,8 +370,15 @@ export function registerModelDownloadHandlers(
                             return fail(`The server answered HTTP ${status}`)
                         }
 
-                        // A 200 means the server ignored the Range header: start over.
+                        // A 200 means the server ignored Range or If-Range detected upstream changed: start cleanly from 0.
                         const resumed = status === 206
+                        const responseEtag = typeof response.headers.etag === 'string' ? response.headers.etag : undefined
+                        if (!resumed) {
+                            writeEtag(etagPath, responseEtag)
+                        } else if (responseEtag) {
+                            writeEtag(etagPath, responseEtag)
+                        }
+
                         let received = resumed ? startByte : 0
                         // Catalog sizes are approximate; only Content-Length is exact.
                         const length = Number(response.headers['content-length'] || 0)
@@ -313,12 +415,12 @@ export function registerModelDownloadHandlers(
                         response.on('error', err => fail(err.message))
                         response.pipe(file)
                         file.on('finish', () => {
-                            if (settled) return
+                            if (settled || completing) return
                             progress(true)
                             if (exactTotal > 0 && received !== exactTotal) {
                                 fail('The connection dropped. Resume to continue.')
                             } else {
-                                complete(received)
+                                complete(received, exactTotal)
                             }
                         })
                     })
@@ -328,18 +430,57 @@ export function registerModelDownloadHandlers(
                 })()
             }
 
-            const complete = (bytes: number) => {
+            const complete = (bytes: number, exactTotal: number) => {
+                if (settled || completing) return
+                completing = true
                 console.log(`[Download] ${modelId} complete (${bytes} bytes)`)
-                partFiles.delete(modelId)
                 const close = file && !file.closed ? new Promise<void>(r => file!.close(() => r())) : Promise.resolve()
                 close
-                    .then(() => fs.promises.rename(partPath, destPath))
-                    .then(() => finish({ success: true, path: destPath }))
-                    .catch(err => fail(`Couldn't finish the download: ${err.message}`))
+                    .then(async () => {
+                        const isGguf = filename.toLowerCase().endsWith('.gguf')
+                        const ggufMagicOk = isGguf ? await verifyGgufMagic(partPath) : false
+                        let shaVerified = false
+
+                        if (typeof expectedSha256 === 'string' && expectedSha256.trim()) {
+                            const actualHash = await sha256File(partPath)
+                            if (actualHash.toLowerCase() !== expectedSha256.trim().toLowerCase()) {
+                                removeQuietly(partPath)
+                                removeQuietly(etagPath)
+                                partFiles.delete(modelId)
+                                throw new Error('Downloaded model failed SHA-256 verification. Try downloading again.')
+                            }
+                            shaVerified = true
+                        }
+
+                        // Production GGUF downloads must start with the GGUF magic header.
+                        if (isGguf && !allowLocalTestServer && !ggufMagicOk) {
+                            removeQuietly(partPath)
+                            removeQuietly(etagPath)
+                            partFiles.delete(modelId)
+                            throw new Error('Downloaded file is not a valid GGUF model (invalid header). The file may be damaged or blocked by a proxy.')
+                        }
+
+                        // Without Content-Length, require either valid GGUF magic or SHA-256 verification.
+                        if (exactTotal === 0 && !ggufMagicOk && !shaVerified) {
+                            removeQuietly(partPath)
+                            removeQuietly(etagPath)
+                            partFiles.delete(modelId)
+                            throw new Error('Could not verify the downloaded file integrity (missing Content-Length and checksum/GGUF header).')
+                        }
+
+                        partFiles.delete(modelId)
+                        await fs.promises.rename(partPath, destPath)
+                        removeQuietly(etagPath)
+                        finish({ success: true, path: destPath, verified: shaVerified || ggufMagicOk })
+                    })
+                    .catch(err => {
+                        completing = false
+                        fail(err instanceof Error ? err.message : `Couldn't finish the download: ${String(err)}`)
+                    })
             }
 
             console.log('[Download] Starting', modelId)
-            get(options.url)
+            get(options.url, initialValidated)
         })
     })
 
@@ -369,7 +510,32 @@ export function registerModelDownloadHandlers(
         if (partPath) {
             partFiles.delete(modelId)
             removeQuietly(partPath)
+            removeQuietly(`${partPath}.etag`)
         }
         return { success: true }
+    })
+
+    // Lists orphaned or paused *.part downloads in modelsDir so the UI can recover or clean them up.
+    ipcMain.handle('list-partial-downloads', async () => {
+        const modelsDir = getModelsDir()
+        try {
+            const entries = await fs.promises.readdir(modelsDir, { withFileTypes: true })
+            const partials: Array<{ filename: string; bytesDownloaded: number; path: string }> = []
+            for (const entry of entries) {
+                if (!entry.isFile() || !entry.name.endsWith('.part')) continue
+                const fullPath = path.join(modelsDir, entry.name)
+                const stat = await fs.promises.stat(fullPath).catch(() => null)
+                if (stat) {
+                    partials.push({
+                        filename: entry.name.slice(0, -'.part'.length),
+                        bytesDownloaded: stat.size,
+                        path: fullPath
+                    })
+                }
+            }
+            return partials
+        } catch {
+            return []
+        }
     })
 }

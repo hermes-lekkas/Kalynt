@@ -9,8 +9,10 @@
  *              destructive or need elevated rights, which always ask
  *
  * Reading, searching, planning and web search never ask; fetching a URL on
- * this machine or the local network does.
+ * this machine or the local network, or running workspace build checkers via
+ * get_diagnostics (tsc, cargo check, go vet), does.
  */
+import { isProjectDiagnostic } from './diagnostics'
 import { isPrivateUrl } from './tools/webTools'
 import type { AgentTool } from './tools'
 
@@ -32,33 +34,92 @@ export interface ApprovalDecision {
 
 /** Commands that always need a person to confirm. */
 const DANGEROUS = [
-    /\bsudo\b/, /\bsu\s+-/, /\brm\s+(-[a-z]*r[a-z]*f|-[a-z]*f[a-z]*r)\b/i, /\brm\s+-[a-z]*\s+[/~*]/i,
-    /\bmkfs\b/, /\bdd\s+if=/, /\bformat\s+[a-z]:/i, /\bdel\s+\/[sq]/i, /\brmdir\s+\/s/i, /Remove-Item\b.*-Recurse/i,
-    /\bgit\s+push\b.*(--force|-f\b)/, /\bgit\s+reset\s+--hard\b/, /\bgit\s+clean\s+-[a-z]*f/,
-    /\bchmod\s+-R\s+777\b/, /\bchown\s+-R\b/, /:\(\)\s*\{\s*:\|:&\s*\};:/, /\bshutdown\b/, /\breboot\b/,
-    /\bcurl\b[^|]*\|\s*(ba|z)?sh\b/, /\bwget\b[^|]*\|\s*(ba|z)?sh\b/, /\bnpm\s+publish\b/, /\bdocker\s+system\s+prune\b/
+    /\bsudo\b/,
+    /\bsu\s+-/,
+    // rm with both recursive and force flags (combined, separated, or long)
+    /\brm\b(?=.*\s(?:-[a-z]*r[a-z]*|--recursive)\b)(?=.*\s(?:-[a-z]*f[a-z]*|--force)\b)/i,
+    /\brm\s+(?:--?[a-z0-9-]+\s+)*[/~*]/i,
+    /\bmkfs(?:\.[a-z0-9]+)?\b/i,
+    /\bdd\b.*\b(?:if|of)=/,
+    /\bformat\s+[a-z]:/i,
+    /\bFormat-Volume\b/i,
+    /\bdel\s+\/[sq]/i,
+    /\brmdir\s+\/s/i,
+    /\b(?:Remove-Item|ri|rd)\b.*\s-(?:r|rec|recurse)\b/i,
+    /\b(?:iex|Invoke-Expression)\b/i,
+    // git push --force / -f / +refspec, including global flags like `git -C dir push`
+    /\bgit\b[^\n|;&]*\bpush\b[^\n|;&]*(?:\s(?:--force(?:-with-lease)?|-f)\b|\s(?:\+[^\s:]+|[^\s:]+:\+[^\s]+))/i,
+    /\bgit\b[^\n|;&]*\breset\s+--hard\b/,
+    /\bgit\b[^\n|;&]*\bclean\b[^\n|;&]*\s(?:-[a-z]*f[a-z]*|--force)\b/i,
+    // chmod recursive 777 / 0777 in any flag order
+    /\bchmod\b(?=.*\s(?:-R|--recursive)\b)(?=.*\s0?777\b)/,
+    /\bchown\b.*\s(?:-R|--recursive)\b/,
+    /\bfind\b.*\s-delete\b/,
+    /:\(\)\s*\{\s*:\|:&\s*\};:/,
+    /\bshutdown\b/,
+    /\breboot\b/,
+    /\bcurl\b[^|]*\|\s*(?:ba|z|da|k)?sh\b/i,
+    /\bwget\b[^|]*\|\s*(?:ba|z|da|k)?sh\b/i,
+    /\bnpm\s+publish\b/,
+    /\bdocker\s+system\s+prune\b/
 ]
 
 export const isDangerousCommand = (command: string) => DANGEROUS.some(re => re.test(command))
 
 /** Interpreters given inline code: allowing "similar" would allow any program. */
-const INLINE_CODE = /^(python3?|node|deno|bun|ruby|perl|php|bash|sh|zsh|pwsh|powershell)\b.*\s(-c|-e|--eval|-Command)\b/i
+const INLINE_CODE_RULES: Array<[RegExp, RegExp]> = [
+    [/^(?:python(?:\d+(?:\.\d+)*)?|py)$/, /\s(?:-[a-z]*c\b|--command\b)/i],
+    [/^(?:node|nodejs)$/, /\s(?:-[a-z]*[ep]\b|--eval\b|--print\b|-r\b|--require\b|--import\b|--loader\b)/i],
+    [/^(?:deno|bun)$/, /\s(?:eval\b|-[a-z]*[ep]\b|--eval\b|--print\b)/i],
+    [/^(?:ruby|perl)$/, /\s(?:-[a-z]*e\b|--eval\b)/i],
+    [/^php$/, /\s(?:-[a-z]*r\b|--run\b)/i],
+    [/^(?:bash|sh|zsh|dash|ksh|fish)$/, /\s(?:-[a-z]*c\b|--command\b)/i],
+    [/^(?:pwsh|powershell)$/, /\s-(?:c|co|com|comm|comma|comman|command|e|en|enc|enco|encod|encode|encoded|encodedc|encodedco|encodedcom|encodedcomm|encodedcomma|encodedcomman|encodedcommand)\b/i],
+    [/^cmd$/, /\s\/[ck]\b/i]
+]
+
+function commandBase(word: string): string {
+    return word.replace(/^["']|["']$/g, '').split(/[\\/]/).pop()?.replace(/\.exe$/i, '').toLowerCase() ?? ''
+}
+
+function isInlineCode(trimmed: string): boolean {
+    const firstSpace = trimmed.search(/\s/)
+    if (firstSpace < 0) return false
+    const base = commandBase(trimmed.slice(0, firstSpace))
+    const rest = trimmed.slice(firstSpace)
+    return INLINE_CODE_RULES.some(([interp, flag]) => interp.test(base) && flag.test(rest))
+}
+
+/** Single-word bare commands that are strictly read-only and safe to remember alone. */
+const SAFE_BARE_COMMANDS = new Set(['ls', 'pwd', 'cat', 'echo', 'rg', 'grep'])
+
+const THREE_WORD_TOOLS = new Set([
+    'npm', 'pnpm', 'yarn', 'bun', 'npx', 'git', 'cargo', 'go',
+    'python', 'python3', 'pip', 'uv', 'dotnet', 'make', 'mvn', 'gradle', 'gradlew'
+])
 
 /**
  * "npm run test -- --watch" -> "npm run test": what "allow similar" remembers.
  * Empty when the command shouldn't be remembered at all (multiline, shell
- * operators, env-var prefixes, or inline code execution).
+ * operators, env-var prefixes, inline code execution, or bare non-read-only binaries).
  */
 export function commandPrefix(command: string): string {
     if (/[\r\n\0]/.test(command)) return ''
     const trimmed = command.trim()
-    if (!trimmed || INLINE_CODE.test(trimmed) || /[;&|`$<>]/.test(trimmed)) return ''
+    if (!trimmed || isInlineCode(trimmed) || /[;&|`$<>]/.test(trimmed)) return ''
     const words = trimmed.split(/\s+/)
     // Never strip or auto-allow leading ENV=val assignments or `env` wrappers
     // (e.g. `LD_PRELOAD=/tmp/x.so npm test` must not match a remembered `npm test`).
-    if (!words.length || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0]) || words[0] === 'env') return ''
-    const take = ['npm', 'pnpm', 'yarn', 'bun', 'npx', 'git', 'cargo', 'go', 'python', 'python3', 'pip', 'uv', 'dotnet', 'make', 'mvn', 'gradle', './gradlew'].includes(words[0]) ? 3 : 2
-    return words.slice(0, take).filter(w => !w.startsWith('-')).join(' ')
+    if (!words.length || /^[A-Za-z_][A-Za-z0-9_]*=/.test(words[0])) return ''
+    const base = commandBase(words[0])
+    if (base === 'env') return ''
+    if (words.length === 1) {
+        return SAFE_BARE_COMMANDS.has(base) ? words[0] : ''
+    }
+    const take = THREE_WORD_TOOLS.has(base) ? 3 : 2
+    // Preserve all tokens including `-`-prefixed flags so e.g. `git -c ...` never
+    // collapses onto a remembered `git status` prefix.
+    return words.slice(0, take).join(' ')
 }
 
 /** "localhost:5173" for http://localhost:5173/x; empty when it isn't a URL. */
@@ -100,6 +161,10 @@ export class ApprovalMemory {
 export function needsApproval(tool: AgentTool, args: Record<string, unknown>, mode: AgentMode, memory: ApprovalMemory): boolean {
     switch (tool.kind) {
         case 'read':
+            if (tool.name === 'get_diagnostics' && isProjectDiagnostic(String(args.path ?? ''))) {
+                return mode !== 'full-auto' && !memory.allows(tool, args)
+            }
+            return false
         case 'search':
         case 'plan':
             return false

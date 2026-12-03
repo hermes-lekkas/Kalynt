@@ -16,7 +16,7 @@ import { LOGO_URL } from './brand'
 const VIEWS: { id: MainView; label: string; shortLabel?: string; shortcut: string }[] = [
     { id: 'code', label: 'Code', shortcut: 'Ctrl+Alt+1' },
     { id: 'tasks', label: 'Tasks', shortcut: 'Ctrl+Alt+2' },
-    { id: 'history', label: 'History', shortcut: 'Ctrl+Alt+3' },
+    { id: 'history', label: 'Commit history', shortLabel: 'History', shortcut: 'Ctrl+Alt+3' },
     { id: 'files', label: 'Shared files', shortLabel: 'Files', shortcut: 'Ctrl+Alt+4' }
 ]
 

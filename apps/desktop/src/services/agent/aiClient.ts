@@ -8,7 +8,13 @@
 import type { ChatRequest, ChatResult, ModelInfo, ProviderId, StreamEvent } from '../../types/aiProtocol'
 
 export class AiRequestError extends Error {
-    constructor(message: string, readonly status?: number, readonly aborted = false) {
+    constructor(
+        message: string,
+        readonly status?: number,
+        readonly aborted = false,
+        readonly incomplete = false,
+        readonly partial?: ChatResult
+    ) {
         super(message)
         this.name = 'AiRequestError'
     }
@@ -37,7 +43,13 @@ export async function chat(request: ChatRequest, onEvent: (event: StreamEvent) =
     try {
         const response = await api.chat(requestId, request)
         if (response.ok) return response.result
-        throw new AiRequestError(response.error, response.status, !!response.aborted || !!signal?.aborted)
+        throw new AiRequestError(
+            response.error,
+            response.status,
+            !!response.aborted || !!signal?.aborted,
+            !!response.incomplete,
+            response.partial
+        )
     } finally {
         signal?.removeEventListener('abort', cancel)
         listeners.delete(requestId)

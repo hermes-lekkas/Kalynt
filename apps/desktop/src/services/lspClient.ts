@@ -88,7 +88,13 @@ function toFileUri(filePath: string): string {
 
 function fromFileUri(uri: string): string {
     if (!uri.startsWith('file://')) return uri
-    let path = decodeURIComponent(uri.replace(/^file:\/\//, ''))
+    const raw = uri.replace(/^file:\/\//, '')
+    let path = raw
+    try {
+        path = decodeURIComponent(raw)
+    } catch {
+        // Leave raw path if the server emitted malformed percent-encoding.
+    }
     if (/^\/[A-Za-z]:\//.test(path)) path = path.slice(1)
     return path
 }
@@ -229,6 +235,19 @@ class LspClientManager {
         return `${workspacePath.replace(/\\/g, '/')}::${serverLang}`
     }
 
+    resetUnavailable(languageId?: string): void {
+        if (!languageId) {
+            this.unavailable.clear()
+            return
+        }
+        const serverLang = backendLanguageId(languageId)
+        for (const key of Array.from(this.unavailable.keys())) {
+            if (!serverLang || key.endsWith(`::${serverLang}`)) {
+                this.unavailable.delete(key)
+            }
+        }
+    }
+
     getUnavailableReason(languageId: string, workspaceOverride?: string | null): { error: string; actionableHint?: string } | null {
         const workspace = (workspaceOverride ?? this.workspacePath)?.replace(/\\/g, '/')
         const serverLang = backendLanguageId(languageId)
@@ -277,7 +296,7 @@ class LspClientManager {
 
         const sessionId = `kalynt-lsp-${serverLang}-${Date.now()}`
         const promise = runtime
-            .startLSP(sessionId, serverLang, workspace, { timeoutMs: 8000 })
+            .startLSP(sessionId, serverLang, workspace, { timeoutMs: 15_000 })
             .then(result => {
                 this.starting.delete(key)
                 if (!result?.success) {
@@ -289,8 +308,14 @@ class LspClientManager {
                     })
                     return null
                 }
+                const resolvedId = (result as { sessionId?: string }).sessionId ?? sessionId
+                // If workspace changed while server was starting, stop the stale server cleanly.
+                if (this.workspacePath && this.workspacePath !== workspace && !workspaceOverride) {
+                    void runtime.stopLSP?.(resolvedId).catch(() => undefined)
+                    return null
+                }
                 const entry: LspSessionEntry = {
-                    sessionId: (result as { sessionId?: string }).sessionId ?? sessionId,
+                    sessionId: resolvedId,
                     serverLang,
                     workspacePath: workspace,
                     pullDiagnosticsSupported: true,
@@ -369,9 +394,15 @@ class LspClientManager {
         if (this.monacoRef) {
             const monaco = this.monacoRef
             const normalizedPath = filePath.replace(/\\/g, '/')
+            const normCmp = /^[a-z]:\//i.test(normalizedPath) ? normalizedPath.toLowerCase() : normalizedPath
             const model = (explicitModel && !explicitModel.isDisposed())
                 ? explicitModel
-                : monaco.editor.getModels().find(m => !m.isDisposed() && modelFilePath(m) === normalizedPath) ?? null
+                : monaco.editor.getModels().find(m => {
+                    if (m.isDisposed()) return false
+                    const mp = modelFilePath(m)
+                    if (!mp) return false
+                    return (/^[a-z]:\//i.test(mp) ? mp.toLowerCase() : mp) === normCmp
+                }) ?? null
 
             if (model && !model.isDisposed()) {
                 const markers: Monaco.editor.IMarkerData[] = validItems.map(d => {
@@ -410,11 +441,12 @@ class LspClientManager {
     }
 
     async syncDocument(model: Monaco.editor.ITextModel): Promise<LspSessionEntry | null> {
+        if (model.isDisposed()) return null
         const filePath = modelFilePath(model)
         if (!filePath) return null
         const lang = model.getLanguageId()
         const session = await this.ensureSession(lang)
-        if (!session) return null
+        if (!session || model.isDisposed()) return null
 
         const uri = toFileUri(filePath)
         const version = model.getVersionId()
@@ -422,6 +454,7 @@ class LspClientManager {
 
         if (lastVersion === version) return session
 
+        const text = model.getValue()
         if (lastVersion === undefined) {
             session.openedUris.set(uri, version)
             await this.sendNotification(session, 'textDocument/didOpen', {
@@ -429,14 +462,14 @@ class LspClientManager {
                     uri,
                     languageId: lang,
                     version,
-                    text: model.getValue()
+                    text
                 }
             })
         } else {
             session.openedUris.set(uri, version)
             await this.sendNotification(session, 'textDocument/didChange', {
                 textDocument: { uri, version },
-                contentChanges: [{ text: model.getValue() }]
+                contentChanges: [{ text }]
             })
         }
 
@@ -444,10 +477,11 @@ class LspClientManager {
     }
 
     async notifyDidSave(model: Monaco.editor.ITextModel): Promise<void> {
+        if (model.isDisposed()) return
         const filePath = modelFilePath(model)
         if (!filePath) return
         const session = await this.syncDocument(model)
-        if (!session) return
+        if (!session || model.isDisposed()) return
         const uri = toFileUri(filePath)
         await this.sendNotification(session, 'textDocument/didSave', {
             textDocument: { uri },
@@ -602,7 +636,7 @@ class LspClientManager {
                             textDocument: { uri: toFileUri(filePath) },
                             position: { line: position.lineNumber - 1, character: position.column - 1 }
                         })
-                        if (!res) return { suggestions: [] }
+                        if (!res || model.isDisposed()) return { suggestions: [] }
                         const rawItems = Array.isArray(res) ? res : Array.isArray(res.items) ? res.items : []
                         const word = model.getWordUntilPosition(position)
                         const defaultRange = new monaco.Range(
@@ -711,18 +745,29 @@ class LspClientManager {
             )
         }
 
-        // Watch newly created models for supported LSP languages to sync & pull diagnostics.
+        // Watch newly created models for supported LSP languages (including language changes) to sync & pull diagnostics.
         const attachModel = (model: Monaco.editor.ITextModel) => {
-            if (!backendLanguageId(model.getLanguageId())) return
-            this.scheduleDiagnostics(model)
+            if (backendLanguageId(model.getLanguageId())) {
+                this.scheduleDiagnostics(model)
+            }
             const changeSub = model.onDidChangeContent(() => {
                 if (backendLanguageId(model.getLanguageId())) {
                     this.scheduleDiagnostics(model)
                 }
             })
+            const langSub = typeof model.onDidChangeLanguage === 'function'
+                ? model.onDidChangeLanguage(() => {
+                    if (backendLanguageId(model.getLanguageId())) {
+                        this.scheduleDiagnostics(model)
+                    }
+                })
+                : null
+            const modelDisposables: Monaco.IDisposable[] = langSub ? [changeSub, langSub] : [changeSub]
             const disposeSub = model.onWillDispose(() => {
                 changeSub.dispose()
+                langSub?.dispose()
                 disposeSub.dispose()
+                this.disposables = this.disposables.filter(d => !modelDisposables.includes(d) && d !== disposeSub)
                 void this.notifyDidClose(model)
                 const filePath = modelFilePath(model)
                 if (filePath) {
@@ -734,6 +779,7 @@ class LspClientManager {
                     useDiagnosticsStore.getState().setFileDiagnostics('lsp', filePath, [])
                 }
             })
+            this.disposables.push(...modelDisposables, disposeSub)
         }
 
         monaco.editor.getModels().forEach(attachModel)

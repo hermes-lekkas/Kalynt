@@ -6,7 +6,7 @@ import { useUpdateStore } from '../../stores/updateStore'
 import { Button } from '../ui'
 import { SettingRow, SettingsPage, SettingsSection } from './parts'
 
-const REPO = 'https://github.com/trisle-app/Kalynt'
+const REPO = 'https://github.com/hermes-lekkas/Kalynt'
 const SUPPORT = 'hermeslekkasdev@gmail.com'
 
 const BUILT_WITH: Array<[string, string]> = [

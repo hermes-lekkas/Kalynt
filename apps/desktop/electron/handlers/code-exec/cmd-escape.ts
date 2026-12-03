@@ -8,8 +8,8 @@
 // cmd.exe metacharacters, escaped with ^. See http://www.robvanderwoude.com/escapechars.php
 const META_CHARS = /([()\][%!^"`<>&|;, *?])/g
 
-// npm cmd-shims pass %* on to node, so cmd.exe parses the arguments a second time.
-const NPM_CMD_SHIM = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i
+// npm bin shims under node_modules/.bin re-parse forwarded %* arguments through cmd.exe a second time.
+const NPM_BIN_SHIM = /(?:^|[\\/])node_modules[\\/]\.bin[\\/][^\\/]+\.(?:cmd|bat)$/i
 
 /**
  * Quotes an argument for the program (backslashes before a quote or before the
@@ -17,6 +17,9 @@ const NPM_CMD_SHIM = /node_modules[\\/]\.bin[\\/][^\\/]+\.cmd$/i
  * the quotes included, so cmd.exe passes it through as plain text.
  */
 export function escapeCmdArgument(arg: string, doubleEscape = false): string {
+    if (/[\r\n]/.test(arg)) {
+        throw new Error('cmd.exe arguments must not contain CR or LF characters')
+    }
     let quoted = ''
     let slashes = 0
     for (const ch of arg) {
@@ -38,6 +41,9 @@ export function escapeCmdArgument(arg: string, doubleEscape = false): string {
  * with spaces (C:\Program Files\...) working.
  */
 export function cmdCommandLine(command: string, args: string[]): string {
-    const doubleEscape = NPM_CMD_SHIM.test(command)
+    if (/[\r\n]/.test(command)) {
+        throw new Error('cmd.exe command path must not contain CR or LF characters')
+    }
+    const doubleEscape = NPM_BIN_SHIM.test(command)
     return [`"${command}"`, ...args.map(arg => escapeCmdArgument(arg, doubleEscape))].join(' ')
 }

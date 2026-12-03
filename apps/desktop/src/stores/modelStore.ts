@@ -21,6 +21,7 @@ interface ModelState {
     // Currently loaded model
     loadedModelId: string | null
     draftModelId: string | null // Speculative decoding model
+    loadingModelId: string | null
     isLoading: boolean
     loadError: string | null
 
@@ -36,13 +37,13 @@ interface ModelState {
     pauseDownload: (modelId: string) => void
     resumeDownload: (modelId: string) => void
     cancelDownload: (modelId: string) => void
-    completeDownload: (modelId: string, path: string) => void
+    completeDownload: (modelId: string, path: string, verified?: boolean) => void
     failDownload: (modelId: string, error: string) => void
 
     // Model loading
     setLoadedModel: (modelId: string | null) => void
     setDraftModelId: (modelId: string | null) => void
-    setLoading: (loading: boolean) => void
+    setLoading: (loading: boolean, modelId?: string | null) => void
     setLoadError: (error: string | null) => void
 
     // Utilities
@@ -62,6 +63,7 @@ export const useModelStore = create<ModelState>()(
             activeDownloads: {},
             loadedModelId: null,
             draftModelId: null,
+            loadingModelId: null,
             isLoading: false,
             loadError: null,
 
@@ -86,9 +88,9 @@ export const useModelStore = create<ModelState>()(
                     if (api.onLLMEvent) {
                         const unsub = api.onLLMEvent((event: { type: string; modelId?: string }) => {
                             if (event.type === 'llm:loaded' && event.modelId) {
-                                set({ loadedModelId: event.modelId, isLoading: false, loadError: null })
+                                set({ loadedModelId: event.modelId, loadingModelId: null, isLoading: false, loadError: null })
                             } else if (event.type === 'llm:unloaded') {
-                                set({ loadedModelId: null, draftModelId: null, isLoading: false })
+                                set({ loadedModelId: null, draftModelId: null, loadingModelId: null, isLoading: false })
                             }
                         })
                         if (typeof unsub === 'function') unsubs.push(unsub)
@@ -181,7 +183,7 @@ export const useModelStore = create<ModelState>()(
                     const speed = progress.speed ?? existing.speed
 
                     // Calculate ETA: remaining bytes / speed (in seconds)
-                    const remaining = totalBytes - bytesDownloaded
+                    const remaining = Math.max(0, totalBytes - bytesDownloaded)
                     const eta = speed > 0 ? Math.round(remaining / speed) : 0
 
                     return {
@@ -238,7 +240,7 @@ export const useModelStore = create<ModelState>()(
                 console.log('[ModelStore] Cancelled download:', modelId)
             },
 
-            completeDownload: (modelId, path) => {
+            completeDownload: (modelId, path, verified = false) => {
                 const model = getModelById(modelId)
                 if (!model) return
 
@@ -248,7 +250,7 @@ export const useModelStore = create<ModelState>()(
                     path,
                     downloadedAt: Date.now(),
                     sizeBytes: model.sizeBytes,
-                    verified: true
+                    verified: Boolean(verified)
                 }
 
                 set((state) => {
@@ -284,7 +286,7 @@ export const useModelStore = create<ModelState>()(
             },
 
             setLoadedModel: (modelId) => {
-                set({ loadedModelId: modelId, loadError: null })
+                set({ loadedModelId: modelId, loadingModelId: null, loadError: null })
                 console.log('[ModelStore] Loaded model:', modelId)
             },
 
@@ -293,12 +295,15 @@ export const useModelStore = create<ModelState>()(
                 console.log('[ModelStore] Set draft model:', modelId)
             },
 
-            setLoading: (loading) => {
-                set({ isLoading: loading })
+            setLoading: (loading, modelId) => {
+                set((state) => ({
+                    isLoading: loading,
+                    loadingModelId: loading ? (modelId !== undefined ? modelId : state.loadingModelId) : null
+                }))
             },
 
             setLoadError: (error) => {
-                set({ loadError: error, isLoading: false })
+                set({ loadError: error, isLoading: false, loadingModelId: null })
             },
 
             getDownloadProgress: (modelId) => {
@@ -333,8 +338,8 @@ export const useModelStore = create<ModelState>()(
                                 invalidModels.push(modelId)
                             }
                         } catch (err) {
-                            console.warn('[ModelStore] Error checking model file:', modelId, err)
-                            invalidModels.push(modelId)
+                            // Keep entry on transient IPC/filesystem exceptions; only explicit false means missing.
+                            console.warn('[ModelStore] Transient error checking model file:', modelId, err)
                         }
                     }
                 }

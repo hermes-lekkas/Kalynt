@@ -168,10 +168,13 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
         return set
     }
 
+    const busyRef = useRef(false)
+
     const run = useCallback(async (target: AgentSession): Promise<RunOutcome> => {
         const m = modelRef.current
         const controller = new AbortController()
         abortRef.current = controller
+        busyRef.current = true
         setRunning(true)
         resetOutputs({})
         const status = useAgentStatusStore.getState()
@@ -213,12 +216,15 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
             addNotification(`The agent stopped: ${error instanceof Error ? error.message : String(error)}`, 'error')
             return 'error'
         } finally {
-            abortRef.current = null
-            setApproval(null)
-            setRunning(false)
-            resetLive(null)
-            status.setActivity('idle')
-            status.setStep(null)
+            if (abortRef.current === controller) {
+                abortRef.current = null
+                busyRef.current = false
+                setApproval(null)
+                setRunning(false)
+                resetLive(null)
+                status.setActivity('idle')
+                status.setStep(null)
+            }
             void useAgentSessionStore.getState().saveNow()
         }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -226,20 +232,32 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
 
     const send = useCallback(async (text: string) => {
         const m = modelRef.current
-        if (!text.trim() || running || !m.ready) return
-        const state = useAgentSessionStore.getState()
-        let target = state.current && state.current.spaceId === spaceId ? state.current : state.create(spaceId)
-        if (!target.system) target.system = buildSystemPrompt(await promptEnvironment(folder))
-        const message = await composeMessage(text.trim(), folder, spaceId)
-        message.attached.forEach(path => knownFor(target).add(path))
-        target.items.push({ role: 'user', content: message.content, display: message.display })
-        if (target.title === 'New conversation') target.title = titleFrom(message.display)
-        target.provider = m.choice.mode === 'offline' ? 'local' : m.choice.provider
-        target.model = m.modelId
-        target.updatedAt = Date.now()
-        useAgentSessionStore.getState().touch()
-        target = useAgentSessionStore.getState().current ?? target
-        await run(target)
+        if (!text.trim() || running || busyRef.current || !m.ready) return
+        busyRef.current = true
+        const startSpaceId = spaceId
+        try {
+            const state = useAgentSessionStore.getState()
+            let target = state.current && state.current.spaceId === spaceId ? state.current : state.create(spaceId)
+            if (!target.system) target.system = buildSystemPrompt(await promptEnvironment(folder))
+            const message = await composeMessage(text.trim(), folder, spaceId)
+            // Bail out cleanly if user switched spaces while async setup was running.
+            if (useAgentSessionStore.getState().current?.spaceId && useAgentSessionStore.getState().current?.spaceId !== startSpaceId) {
+                busyRef.current = false
+                return
+            }
+            message.attached.forEach(path => knownFor(target).add(path))
+            target.items.push({ role: 'user', content: message.content, display: message.display })
+            if (target.title === 'New conversation') target.title = titleFrom(message.display)
+            target.provider = m.choice.mode === 'offline' ? 'local' : m.choice.provider
+            target.model = m.modelId
+            target.updatedAt = Date.now()
+            useAgentSessionStore.getState().touch()
+            target = useAgentSessionStore.getState().current ?? target
+            await run(target)
+        } catch (error) {
+            busyRef.current = false
+            addNotification(`Could not start agent run: ${error instanceof Error ? error.message : String(error)}`, 'error')
+        }
     // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [running, spaceId, folder, run])
 
@@ -250,27 +268,41 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
     }, [])
 
     const undoRun = useCallback(async (runId: string) => {
+        if (running || busyRef.current) return
         const current = useAgentSessionStore.getState().current
         const checkpoint = current?.checkpoints.find(c => c.runId === runId)
         if (!current || !checkpoint || checkpoint.undone) return
-        const failed = await restore(checkpoint)
+        const sessionIdAtStart = current.id
+        const outcome = await restore(checkpoint)
+        if (useAgentSessionStore.getState().current?.id !== sessionIdAtStart) return
         // Files were reverted, so their content in the conversation is stale.
         knownFor(current).clear()
+        const conflicts = outcome.conflicts ?? []
+        const skipped = outcome.skipped ?? []
+        const errors = outcome.errors ?? []
+        const incomplete = !outcome.complete
+        const parts: string[] = []
+        if (conflicts.length) parts.push(`${conflicts.length} file${conflicts.length === 1 ? '' : 's'} modified since the run (preserved)`)
+        if (skipped.length) parts.push(`${skipped.length} path${skipped.length === 1 ? '' : 's'} not captured in the snapshot`)
+        if (errors.length) parts.push(`${errors.length} file${errors.length === 1 ? '' : 's'} failed to restore`)
+        const noteText = incomplete
+            ? `Partial undo: ${parts.join('; ')}.`
+            : 'Undid the changes from this run.'
         current.notes = [...(current.notes ?? []), {
             at: current.items.length,
-            text: failed.length ? `Undid the changes, except ${failed.length} file${failed.length === 1 ? '' : 's'} that couldn't be restored.` : 'Undid the changes from this run.',
-            tone: failed.length ? 'error' : 'info'
+            text: noteText,
+            tone: incomplete ? 'error' : 'info'
         }]
         current.items.push({
             role: 'user',
-            content: failed.length
-                ? `I attempted to undo your file changes. These files could not be restored: ${failed.join(', ')}. Other files were restored. Read the affected files again before making further changes.`
+            content: incomplete
+                ? `I attempted to undo your file changes, but recovery was partial (${parts.join('; ')}). Conflicts: ${conflicts.join(', ') || 'none'}. Skipped: ${skipped.map(s => s.path).join(', ') || 'none'}. Errors: ${errors.join(', ') || 'none'}. Read the affected files again before making further changes.`
                 : 'I undid all the file changes from your last run; those files are back to how they were before it.',
-            display: failed.length ? 'Some file changes could not be undone. You can retry Undo.' : 'Undid the changes from the last run.'
+            display: incomplete ? noteText : 'Undid the changes from the last run.'
         })
         useAgentSessionStore.getState().touch()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
+    }, [running])
 
     const setMode = useCallback((next: AgentMode) => {
         setModeState(next)
@@ -290,6 +322,12 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
         selectSession: (id: string) => { if (!running) void useAgentSessionStore.getState().open(id) },
         deleteSession: (id: string) => {
             if (running) return
+            const bg = backgroundIds.current.get(id)
+            if (bg) {
+                for (const procId of bg) {
+                    void window.electronAPI?.agent?.execKill?.(procId).catch(() => undefined)
+                }
+            }
             void useAgentSessionStore.getState().remove(id).then(() => {
                 memories.current.delete(id)
                 knownFiles.current.delete(id)

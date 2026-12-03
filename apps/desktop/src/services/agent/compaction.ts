@@ -13,6 +13,7 @@ import type { RunTarget } from './runner'
 /** Even with 1M-token models, very long contexts are slow and costly. */
 const MAX_BUDGET = 400_000
 const DEFAULT_WINDOW = 128_000
+const LOCAL_SERVER_DEFAULT_WINDOW = 16_384
 
 const PROMPT = `Summarize this conversation so that you can continue the work with only your summary. Include:
 - the user's goals, requirements and preferences;
@@ -24,8 +25,39 @@ Be specific (paths, function names, exact error messages). Don't use tools.`
 
 type ChatFn = (request: ChatRequest, onEvent: (event: StreamEvent) => void, signal?: AbortSignal) => Promise<ChatResult>
 
+function effectiveWindow(target: RunTarget): number {
+    if (target.contextWindow && target.contextWindow > 0) return target.contextWindow
+    return target.provider === 'local-server' ? LOCAL_SERVER_DEFAULT_WINDOW : DEFAULT_WINDOW
+}
+
 export function compactionBudget(target: RunTarget): number {
-    return Math.floor(Math.min(target.contextWindow ?? DEFAULT_WINDOW, MAX_BUDGET) * 0.75)
+    return Math.floor(Math.min(effectiveWindow(target), MAX_BUDGET) * 0.75)
+}
+
+function trimItemsForBudget(items: AgentSession['items'], maxTokens: number): AgentSession['items'] {
+    const maxChars = Math.max(4000, Math.floor(maxTokens * 3.2))
+    const cloned = items.map(item => ({ ...item }))
+    const totalChars = () => cloned.reduce((sum, it) => {
+        if (it.role === 'user') return sum + it.content.length
+        if (it.role === 'tool') return sum + it.content.length
+        return sum + it.text.length
+    }, 0)
+
+    // First truncate oldest verbose tool outputs.
+    for (let i = 0; i < cloned.length && totalChars() > maxChars; i++) {
+        const it = cloned[i]
+        if (it.role === 'tool' && it.content.length > 600) {
+            it.content = it.content.slice(0, 500) + '\n[truncated for compaction]'
+        }
+    }
+    // If still oversized, trim oldest user attachments while keeping recent turns.
+    for (let i = 0; i < cloned.length - 2 && totalChars() > maxChars; i++) {
+        const it = cloned[i]
+        if (it.role === 'user' && it.content.length > 1500) {
+            it.content = it.content.slice(0, 1200) + '\n[truncated for compaction]'
+        }
+    }
+    return cloned
 }
 
 export async function compactIfNeeded(session: AgentSession, target: RunTarget, chat: ChatFn, signal: AbortSignal): Promise<boolean> {
@@ -34,14 +66,32 @@ export async function compactIfNeeded(session: AgentSession, target: RunTarget, 
     // Never in the middle of a tool round.
     if (!last || last.role === 'assistant') return false
 
-    const result = await chat({
+    const windowTokens = effectiveWindow(target)
+    const maxInputTokens = Math.floor(windowTokens * 0.85)
+    const baseItems = estimateTokens(session) > maxInputTokens
+        ? trimItemsForBudget(session.items, maxInputTokens)
+        : session.items
+
+    const summarize = (items: AgentSession['items']) => chat({
         provider: target.provider === 'local' ? 'anthropic' : target.provider,
         model: target.model,
         system: session.system ?? '',
-        items: [...session.items, { role: 'user', content: PROMPT }],
+        items: [...items, { role: 'user', content: PROMPT }],
         effort: 'low',
-        maxTokens: target.provider === 'local-server' ? Math.min(2048, Math.floor((target.contextWindow ?? 8192) / 4)) : 12000
+        disableThinking: true,
+        disableCache: true,
+        maxTokens: target.provider === 'local-server' ? Math.min(2048, Math.floor(windowTokens / 4)) : 12000
     }, () => {}, signal)
+
+    let result: ChatResult
+    try {
+        result = await summarize(baseItems)
+    } catch (err) {
+        if (signal.aborted) throw err
+        // Retry once with aggressive trimming so oversized tool outputs never brick the session.
+        const trimmed = trimItemsForBudget(baseItems, Math.floor(windowTokens * 0.5))
+        result = await summarize(trimmed)
+    }
     const summary = result.assistant.text.trim()
     if (!summary) return false
 

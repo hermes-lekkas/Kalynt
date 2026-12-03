@@ -17,13 +17,15 @@ export enum PerformanceMode {
  *
  * Optimizes RAM usage across the main and renderer processes.
  * Implements garbage collection hints and memory pressure handling using
- * MemAvailable on Linux so reclaimable page cache never false-triggers GC.
+ * MemAvailable on Linux and vm_stat reclaimable pages on macOS so reclaimable
+ * cache never false-triggers GC.
  */
 export class MemoryAccelerator {
     private mode: PerformanceMode = PerformanceMode.BALANCED
     private gcTimer: NodeJS.Timeout | null = null
     private checkInterval: number = 15_000 // 15 seconds default (balanced mode)
-    private memoryThreshold: number = 0.65 // 65% RAM usage threshold
+    private memoryThreshold: number = 0.82 // 82% RAM usage threshold
+    private readonly criticalPressureThreshold: number = 0.92 // Only dispose workers under critical pressure
 
     constructor() {
         this.init()
@@ -34,7 +36,7 @@ export class MemoryAccelerator {
         app.on('child-process-gone', (_event, details) => {
             if (details.reason === 'oom') {
                 console.warn('[MemoryAccelerator] A child process went out of memory!')
-                this.requestGarbageCollection()
+                this.requestGarbageCollection(true)
             }
         })
 
@@ -52,26 +54,25 @@ export class MemoryAccelerator {
     }
 
     /**
-     * Checks current memory usage using Linux MemAvailable (falling back to
-     * os.freemem on other platforms) and triggers GC if necessary.
+     * Checks current memory usage using Linux MemAvailable and macOS vm_stat
+     * (falling back to os.freemem on Windows) and triggers GC if necessary.
      */
     private checkMemoryUsage() {
         const { available, total } = readMemorySnapshot()
         if (total <= 0) return
         const usedPercent = (total - available) / total
-        const threshold = this.mode === PerformanceMode.POWER_SAVER
-            ? Math.min(this.memoryThreshold, 0.6)
-            : this.memoryThreshold
 
-        if (usedPercent > threshold) {
-            this.requestGarbageCollection()
+        if (usedPercent > this.memoryThreshold) {
+            const isCritical = usedPercent > this.criticalPressureThreshold
+            this.requestGarbageCollection(isCritical)
         }
     }
 
     /**
      * Attempts to trigger garbage collection in the main process and all windows.
+     * Only disposes renderer workers on critical memory pressure (>92% or OOM).
      */
-    public requestGarbageCollection() {
+    public requestGarbageCollection(disposeWorkers = false) {
         // Main process GC (requires --expose_gc flag)
         if (typeof globalThis.gc === 'function') {
             try {
@@ -82,11 +83,13 @@ export class MemoryAccelerator {
             }
         }
 
-        // Trigger GC and worker disposal in all renderer processes via IPC
+        // Trigger GC in all renderer processes via IPC; only dispose workers under critical pressure
         const windows = BrowserWindow.getAllWindows()
         for (const win of windows) {
             sendToWindow(win, 'performance:request-gc', undefined)
-            sendToWindow(win, 'performance:dispose-workers', undefined)
+            if (disposeWorkers) {
+                sendToWindow(win, 'performance:dispose-workers', undefined)
+            }
         }
 
         // RAM: Also trim the Swift native helper process (macOS)
@@ -116,16 +119,16 @@ export class MemoryAccelerator {
         switch (mode) {
             case PerformanceMode.HIGH_PERFORMANCE:
                 this.checkInterval = 30_000 // 30s — less frequent, prioritize compute
-                this.memoryThreshold = 0.85
+                this.memoryThreshold = 0.88
                 break
             case PerformanceMode.BALANCED:
                 this.checkInterval = 15_000 // 15s
-                this.memoryThreshold = 0.65
+                this.memoryThreshold = 0.82
                 break
             case PerformanceMode.POWER_SAVER:
-                this.checkInterval = 10_000 // 10s — aggressive
-                this.memoryThreshold = 0.4
-                this.requestGarbageCollection()
+                this.checkInterval = 10_000 // 10s
+                this.memoryThreshold = 0.78
+                this.requestGarbageCollection(false)
                 break
         }
 

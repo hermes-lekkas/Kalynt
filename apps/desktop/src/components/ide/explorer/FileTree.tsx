@@ -13,7 +13,7 @@ import type { ChangeKind } from '../git/useGit'
 import type { TreeRow } from './useFileTree'
 import { FileGlyph, FolderGlyph } from './fileIcons'
 import { validateName, validateRelativePath } from './fileOps'
-import { dirName, samePath } from '../languages'
+import { dirName, normalizePath, samePath } from '../languages'
 
 const ROW_HEIGHT = 24
 const INDENT = 12
@@ -56,7 +56,7 @@ interface FileTreeProps {
 }
 
 const IGNORED_LOOK = new Set(['node_modules', 'dist', 'build', 'out', '.git', '.next', 'target', 'coverage'])
-const normKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+const normKey = (p: string) => normalizePath(p).replace(/\/+$/, '')
 
 function InlineRowInput({
     initialValue,
@@ -77,8 +77,27 @@ function InlineRowInput({
     const [error, setError] = useState<string | null>(null)
     const inputRef = useRef<HTMLInputElement>(null)
     const settled = useRef(false)
+    const mountedRef = useRef(false)
+    const onCancelRef = useRef(onCancel)
+    onCancelRef.current = onCancel
 
     useEffect(() => {
+        mountedRef.current = true
+        return () => {
+            mountedRef.current = false
+            // If VirtualList unmounts this row while editing (e.g. scrolled out of view),
+            // clear parent inlineEdit state so tree keyboard navigation is never deadlocked.
+            queueMicrotask(() => {
+                if (!mountedRef.current && !settled.current) {
+                    settled.current = true
+                    onCancelRef.current()
+                }
+            })
+        }
+    }, [])
+
+    useEffect(() => {
+        settled.current = false
         const el = inputRef.current
         if (!el) return
         el.focus()
@@ -271,7 +290,10 @@ export function FileTree({
                 onContextMenu(null, e)
             }}
             onDragOver={e => dragOver(e, rootPath)}
-            onDragLeave={() => setDropTarget(null)}
+            onDragLeave={e => {
+                if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return
+                setDropTarget(null)
+            }}
             onDrop={e => drop(e, rootPath)}
             items={displayRows}
             rowHeight={ROW_HEIGHT}

@@ -27,6 +27,7 @@ class PerformanceAccelerationService {
 
     private isInitialized: boolean = false
     private getWorkspacePath: () => string | null = () => null
+    private diskTestInFlight: Promise<{ read: number; write: number }> | null = null
 
     constructor() {
         this.memory = new MemoryAccelerator()
@@ -99,31 +100,48 @@ class PerformanceAccelerationService {
         })
 
         ipcMain.handle('performance:test-disk-speed', async () => {
-            const tempDir = app.getPath('temp')
-            const testFile = path.join(tempDir, `kalynt_perf_test_${process.pid}_${crypto.randomUUID()}.tmp`)
-            const data = Buffer.alloc(1024 * 1024 * 10, 'A') // 10MB test data
+            if (this.diskTestInFlight) return this.diskTestInFlight
+            const run = (async () => {
+                const tempDir = app.getPath('temp')
+                const testFile = path.join(tempDir, `kalynt_perf_test_${process.pid}_${crypto.randomUUID()}.tmp`)
+                const data = Buffer.alloc(1024 * 1024 * 10, 'A') // 10MB test data
 
+                try {
+                    // Write + fsync test so we measure flushed disk writes rather than pure page-cache copies.
+                    const writeStart = performance.now()
+                    const fh = await fs.promises.open(testFile, 'w')
+                    try {
+                        await fh.writeFile(data)
+                        await fh.sync()
+                    } finally {
+                        await fh.close()
+                    }
+                    const writeEnd = performance.now()
+                    const writeTime = Math.max((writeEnd - writeStart) / 1000, 0.001)
+                    const writeSpeed = 10 / writeTime
+
+                    // Read test
+                    const readStart = performance.now()
+                    await fs.promises.readFile(testFile)
+                    const readEnd = performance.now()
+                    const readTime = Math.max((readEnd - readStart) / 1000, 0.001)
+                    const readSpeed = 10 / readTime
+
+                    return { read: readSpeed, write: writeSpeed }
+                } catch (_e) {
+                    console.error('[PerformanceAcceleration] Disk test failed:', _e)
+                    return { read: 0, write: 0 }
+                } finally {
+                    await fs.promises.rm(testFile, { force: true }).catch(() => undefined)
+                }
+            })()
+            this.diskTestInFlight = run
             try {
-                // Write test
-                const writeStart = performance.now()
-                await fs.promises.writeFile(testFile, data)
-                const writeEnd = performance.now()
-                const writeTime = Math.max((writeEnd - writeStart) / 1000, 0.001)
-                const writeSpeed = 10 / writeTime
-
-                // Read test
-                const readStart = performance.now()
-                await fs.promises.readFile(testFile)
-                const readEnd = performance.now()
-                const readTime = Math.max((readEnd - readStart) / 1000, 0.001)
-                const readSpeed = 10 / readTime
-
-                return { read: readSpeed, write: writeSpeed }
-            } catch (_e) {
-                console.error('[PerformanceAcceleration] Disk test failed:', _e)
-                return { read: 0, write: 0 }
+                return await run
             } finally {
-                await fs.promises.rm(testFile, { force: true }).catch(() => undefined)
+                if (this.diskTestInFlight === run) {
+                    this.diskTestInFlight = null
+                }
             }
         })
 

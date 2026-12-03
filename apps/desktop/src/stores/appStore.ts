@@ -19,8 +19,8 @@ export const BETA_CONFIG = {
 // All models are available to all users in this open-source project
 export type TierType = 'starter' | 'pro' | 'enterprise' | 'beta'
 
-export type ThemePreference = 'light' | 'dark' | 'system'
-export type ResolvedTheme = 'light' | 'dark'
+export type ResolvedTheme = 'light' | 'dark' | 'black' | 'amoled'
+export type ThemePreference = ResolvedTheme | 'system'
 
 export interface ExtensionThemeSelection {
     id: string
@@ -30,8 +30,7 @@ export interface ExtensionThemeSelection {
 }
 
 export function resolveTheme(theme: ThemePreference): ResolvedTheme {
-    if (theme === 'light') return 'light'
-    if (theme === 'dark') return 'dark'
+    if (theme === 'light' || theme === 'dark' || theme === 'black' || theme === 'amoled') return theme
     if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
         return window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'
     }
@@ -120,8 +119,8 @@ export const useAppStore = create<AppState>()(
             startupStatus: 'Starting Kalynt',
             showSettings: false,
             settingsTab: null,
-            theme: 'dark',
-            resolvedTheme: 'dark',
+            theme: 'system',
+            resolvedTheme: resolveTheme('system'),
             extensionTheme: null,
 
             setStartupStatus: (status) => set({ startupStatus: status }),
@@ -141,7 +140,7 @@ export const useAppStore = create<AppState>()(
                     return
                 }
                 const base: ResolvedTheme = extensionTheme.uiTheme === 'vs' || extensionTheme.uiTheme === 'hc-light' ? 'light' : 'dark'
-                set({ extensionTheme, theme: base, resolvedTheme: base })
+                set({ extensionTheme, resolvedTheme: base })
             },
 
             reorderSpaces: (fromIndex, toIndex) => {
@@ -297,7 +296,9 @@ export const useAppStore = create<AppState>()(
                     if (error) {
                         logger.general.error('AppStore hydration error', error)
                     } else if (state) {
-                        state.resolvedTheme = resolveTheme(state.theme ?? 'dark')
+                        state.resolvedTheme = state.extensionTheme
+                            ? (state.extensionTheme.uiTheme === 'vs' || state.extensionTheme.uiTheme === 'hc-light' ? 'light' : 'dark')
+                            : resolveTheme(state.theme ?? 'system')
                         if (state.userName && state.userName !== 'Local User') {
                             import('../stores/memberStore').then(({ useMemberStore }) => {
                                 useMemberStore.getState().setDisplayName(state.userName)

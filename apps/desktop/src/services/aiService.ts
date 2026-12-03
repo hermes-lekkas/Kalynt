@@ -40,10 +40,102 @@ export interface ChatOptions {
     temperature?: number
     /** Ask for deeper reasoning. */
     thinking?: boolean
+    /** Disable provider thinking/reasoning tokens for fast low-latency helpers (e.g. ghost text). */
+    disableThinking?: boolean
+    /** Disable ephemeral prompt-cache write markers for one-shot helpers. */
+    disableCache?: boolean
     /** Abort this request without cancelling unrelated requests. */
     signal?: AbortSignal
     /** Keep leading/trailing whitespace (needed for inline completions and code fixes). */
     preserveWhitespace?: boolean
+}
+
+export type FeatureRouteKey = 'autocomplete' | 'review'
+
+export interface FeatureModelRoute {
+    mode: 'inherit' | 'offline' | 'cloud'
+    provider?: ProviderId
+    model?: string
+}
+
+export type FeatureRoutingConfig = Record<FeatureRouteKey, FeatureModelRoute>
+
+const MODEL_ROUTING_KEY = 'kalynt-model-routing'
+export const MODEL_ROUTING_EVENT = 'kalynt-model-routing-changed'
+
+const DEFAULT_ROUTING: FeatureRoutingConfig = {
+    autocomplete: { mode: 'inherit' },
+    review: { mode: 'inherit' }
+}
+
+export function getModelRouting(): FeatureRoutingConfig {
+    try {
+        const raw = JSON.parse(localStorage.getItem(MODEL_ROUTING_KEY) || 'null')
+        if (!raw || typeof raw !== 'object') return { ...DEFAULT_ROUTING }
+        const normalize = (entry: unknown): FeatureModelRoute => {
+            if (!entry || typeof entry !== 'object') return { mode: 'inherit' }
+            const rec = entry as Record<string, unknown>
+            const mode = rec.mode === 'offline' || rec.mode === 'cloud' ? rec.mode : 'inherit'
+            const provider = isProviderId(rec.provider) ? rec.provider : undefined
+            const model = typeof rec.model === 'string' && rec.model.trim() ? rec.model.trim() : undefined
+            return { mode, provider, model }
+        }
+        return {
+            autocomplete: normalize((raw as Record<string, unknown>).autocomplete),
+            review: normalize((raw as Record<string, unknown>).review)
+        }
+    } catch {
+        return { ...DEFAULT_ROUTING }
+    }
+}
+
+export function setModelRouting(next: Partial<FeatureRoutingConfig>): FeatureRoutingConfig {
+    const current = getModelRouting()
+    const merged: FeatureRoutingConfig = {
+        autocomplete: next.autocomplete ?? current.autocomplete,
+        review: next.review ?? current.review
+    }
+    try {
+        localStorage.setItem(MODEL_ROUTING_KEY, JSON.stringify(merged))
+        if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent(MODEL_ROUTING_EVENT, { detail: merged }))
+        }
+    } catch { /* storage unavailable */ }
+    return merged
+}
+
+export interface ResolvedFeatureModel {
+    mode: 'offline' | 'cloud'
+    provider?: AIProvider
+    model?: string
+}
+
+/**
+ * Resolves the target model for a background feature (autocomplete or review),
+ * honoring per-feature routing overrides before falling back to the active model.
+ */
+export function resolveFeatureModel(
+    feature: FeatureRouteKey,
+    apiKeys: Partial<Record<ProviderId, boolean>>,
+    hasLoadedLocalModel: boolean
+): ResolvedFeatureModel | null {
+    const route = getModelRouting()[feature]
+    if (route.mode === 'offline') {
+        return hasLoadedLocalModel ? { mode: 'offline' } : null
+    }
+    if (route.mode === 'cloud' && route.provider && apiKeys[route.provider]) {
+        return { mode: 'cloud', provider: route.provider, model: route.model }
+    }
+    // Inherit from active agent model choice
+    try {
+        const saved = JSON.parse(localStorage.getItem('kalynt-agent-model') || 'null')
+        if (saved?.mode === 'offline') {
+            return hasLoadedLocalModel ? { mode: 'offline' } : null
+        }
+    } catch { /* fall through */ }
+    const provider = pickProvider(apiKeys)
+    if (provider) return { mode: 'cloud', provider }
+    return hasLoadedLocalModel ? { mode: 'offline' } : null
 }
 
 /**
@@ -82,7 +174,17 @@ function toRequest(messages: AIMessage[], provider: AIProvider, options?: ChatOp
         : (provider === 'local-server' ? 2048 : DEFAULT_OUTPUT_TOKENS)
     return {
         model,
-        request: { provider, model, system, items, effort, maxTokens, temperature: options?.temperature }
+        request: {
+            provider,
+            model,
+            system,
+            items,
+            effort,
+            maxTokens,
+            temperature: options?.temperature,
+            disableThinking: options?.disableThinking,
+            disableCache: options?.disableCache
+        }
     }
 }
 

@@ -14,6 +14,7 @@ export const platformApi = {
     // ==========================================
     safeStorage: {
         isAvailable: () => ipcRenderer.invoke('safeStorage:isAvailable'),
+        getBackendStatus: () => ipcRenderer.invoke('safeStorage:getBackendStatus'),
         set: (options: { key: string; value: string }) => ipcRenderer.invoke('safeStorage:set', options),
         get: (key: string) => ipcRenderer.invoke('safeStorage:get', key),
         hasKey: (key: string) => ipcRenderer.invoke('safeStorage:hasKey', key),

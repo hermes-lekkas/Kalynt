@@ -5,7 +5,6 @@
 import * as Y from 'yjs'
 import { getSpaceDocument } from '../hooks/useYjs'
 import { normalizeRoomId, p2pService, type PeerInfo } from './p2pService'
-import { useNotificationStore } from '../stores/notificationStore'
 
 export type TransferTier = 'small' | 'medium' | 'large'
 
@@ -277,8 +276,10 @@ export class FileTransferService {
 
     private countReceivedChunks(file: SharedFile, chunksMap: Y.Map<FileChunk> | null): number {
         if (file.content && !file.chunkCount) return 1
-        const total = file.chunkCount ?? 0
-        if (total <= 0 || !chunksMap) return 0
+        const rawTotal = file.chunkCount ?? 0
+        if (!Number.isFinite(rawTotal) || rawTotal <= 0 || !chunksMap) return 0
+        // Clamp remote chunkCount to prevent O(1e9) main-thread freeze DoS from untrusted peers.
+        const total = Math.min(MAX_FILE_CHUNKS, Math.floor(rawTotal))
         let received = 0
         for (let i = 0; i < total; i++) {
             if (chunksMap.has(`${file.id}-${i}`)) {
@@ -510,8 +511,8 @@ export class FileTransferService {
         return false
     }
 
-    clearAllFiles(): boolean {
-        if (!this.doc || !this.initialized) return false
+    clearAllFiles(isAdmin: boolean = false): boolean {
+        if (!this.doc || !this.initialized || !isAdmin) return false
 
         const filesMap = this.getFilesMap()
         const chunksMap = this.getChunksMap()
@@ -533,40 +534,47 @@ export class FileTransferService {
     async assembleFileBytes(file: SharedFile): Promise<AssembleFileResult> {
         let fileBytes: Uint8Array
 
-        if (file.content && !file.chunkCount) {
-            fileBytes = base64ToUint8Array(file.content)
-        } else if (file.chunkCount && file.chunkCount > 0) {
-            const chunksMap = this.getChunksMap()
-            if (!chunksMap) {
-                return { ok: false, error: 'File transfer is not initialized.' }
-            }
-
-            const missingChunks: number[] = []
-            const decodedChunks: Uint8Array[] = []
-            for (let i = 0; i < file.chunkCount; i++) {
-                const chunk = chunksMap.get(`${file.id}-${i}`)
-                if (!chunk) {
-                    missingChunks.push(i)
-                    continue
+        try {
+            if (file.content && !file.chunkCount) {
+                fileBytes = base64ToUint8Array(file.content)
+            } else if (file.chunkCount && file.chunkCount > 0) {
+                if (!Number.isFinite(file.chunkCount) || file.chunkCount > MAX_FILE_CHUNKS) {
+                    return { ok: false, error: `Invalid chunk count (${file.chunkCount}).` }
                 }
-                decodedChunks.push(base64ToUint8Array(chunk.data))
-                this.onProgress?.(file.id, Math.round(((i + 1) / file.chunkCount) * 100))
-            }
-
-            if (missingChunks.length > 0) {
-                return {
-                    ok: false,
-                    missingChunks,
-                    error: `Missing ${missingChunks.length} of ${file.chunkCount} chunks. Transfer is incomplete.`
+                const chunksMap = this.getChunksMap()
+                if (!chunksMap) {
+                    return { ok: false, error: 'File transfer is not initialized.' }
                 }
-            }
 
-            fileBytes = concatUint8Arrays(decodedChunks)
-        } else {
-            return { ok: false, error: 'File content is not available.' }
+                const missingChunks: number[] = []
+                const decodedChunks: Uint8Array[] = []
+                for (let i = 0; i < file.chunkCount; i++) {
+                    const chunk = chunksMap.get(`${file.id}-${i}`)
+                    if (!chunk) {
+                        missingChunks.push(i)
+                        continue
+                    }
+                    decodedChunks.push(base64ToUint8Array(chunk.data))
+                    this.onProgress?.(file.id, Math.round(((i + 1) / file.chunkCount) * 100))
+                }
+
+                if (missingChunks.length > 0) {
+                    return {
+                        ok: false,
+                        missingChunks,
+                        error: `Missing ${missingChunks.length} of ${file.chunkCount} chunks. Transfer is incomplete.`
+                    }
+                }
+
+                fileBytes = concatUint8Arrays(decodedChunks)
+            } else {
+                return { ok: false, error: 'File content is not available.' }
+            }
+        } catch (err) {
+            return { ok: false, error: `Corrupted file payload: ${err instanceof Error ? err.message : String(err)}` }
         }
 
-        if (file.size > 0 && fileBytes.byteLength !== file.size) {
+        if (typeof file.size === 'number' && file.size >= 0 && fileBytes.byteLength !== file.size) {
             return {
                 ok: false,
                 error: `File size mismatch (expected ${file.size} bytes, got ${fileBytes.byteLength} bytes).`
@@ -590,19 +598,25 @@ export class FileTransferService {
             const assembled = await this.assembleFileBytes(file)
             if (!assembled.ok || !assembled.bytes) {
                 const msg = assembled.error || 'Transfer is incomplete.'
-                useNotificationStore.getState().addNotification(msg, 'error')
                 return { success: false, error: msg }
             }
+
+            const safeName = Array.from(file.name || 'download', ch => {
+                const code = ch.charCodeAt(0)
+                const isControl = code <= 0x1f || code === 0x7f
+                const isBidi = (code >= 0x202a && code <= 0x202e) || (code >= 0x2066 && code <= 0x2069)
+                return isControl || isBidi || ch === '/' || ch === '\\' ? '_' : ch
+            }).join('').slice(0, 200) || 'download'
 
             const blob = new Blob([assembled.bytes as BlobPart], { type: file.type })
             const url = window.URL.createObjectURL(blob)
             const a = document.createElement('a')
             a.href = url
-            a.download = file.name
+            a.download = safeName
             document.body.appendChild(a)
             a.click()
             document.body.removeChild(a)
-            window.URL.revokeObjectURL(url)
+            setTimeout(() => window.URL.revokeObjectURL(url), 10_000)
 
             return { success: true }
         } catch (err) {

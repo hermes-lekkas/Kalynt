@@ -17,6 +17,7 @@ export interface CommandBridge {
   unregisterCommandHandler: (extensionId: string, command: string) => void
   getRegisteredCommands?: (filterInternal?: boolean) => string[]
   getWorkspaceFolders?: () => Array<{ uri: Uri; name: string; index: number }> | undefined
+  onDidChangeWorkspaceFolders?: Event<{ added: unknown[]; removed: unknown[] }>
   configurationStore?: Map<string, unknown>
 }
 
@@ -544,15 +545,23 @@ export function createMemento(storageFilePath?: string): GlobalMemento {
     }
   }
 
+  let writeQueue: Promise<void> = Promise.resolve()
+
   const persist = async () => {
     if (!storageFilePath) return
-    try {
-      await fs.promises.mkdir(path.dirname(storageFilePath), { recursive: true })
-      const obj = Object.fromEntries(data.entries())
-      await fs.promises.writeFile(storageFilePath, JSON.stringify(obj, null, 2), 'utf-8')
-    } catch {
-      // Non-fatal if storage directory is read-only
+    const snapshot = JSON.stringify(Object.fromEntries(data.entries()), null, 2)
+    const writeOp = async () => {
+      try {
+        await fs.promises.mkdir(path.dirname(storageFilePath), { recursive: true })
+        const tmpPath = `${storageFilePath}.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+        await fs.promises.writeFile(tmpPath, snapshot, 'utf-8')
+        await fs.promises.rename(tmpPath, storageFilePath)
+      } catch {
+        // Non-fatal if storage directory is read-only
+      }
     }
+    writeQueue = writeQueue.then(writeOp, writeOp)
+    await writeQueue
   }
 
   return {
@@ -900,7 +909,7 @@ export function createVSCodeAPI(extensionId: string, context: ShimExtensionConte
         }
       },
       onDidChangeConfiguration: configChangeEmitter.event,
-      onDidChangeWorkspaceFolders: workspaceFoldersChangeEmitter.event,
+      onDidChangeWorkspaceFolders: bridge.onDidChangeWorkspaceFolders ?? workspaceFoldersChangeEmitter.event,
       fs: {
         async stat(uri: Uri) {
           const s = await fs.promises.stat(uri.fsPath)

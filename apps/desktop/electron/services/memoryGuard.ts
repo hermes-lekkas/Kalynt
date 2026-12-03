@@ -7,6 +7,7 @@
  */
 import fs from 'fs'
 import os from 'os'
+import { execFile, execFileSync } from 'node:child_process'
 
 export interface MemorySnapshot {
     /** Bytes the system can hand out before it starts swapping. */
@@ -14,7 +15,43 @@ export interface MemorySnapshot {
     total: number
 }
 
-/** Prefer MemAvailable (includes reclaimable cache); fall back to freemem. */
+const DARWIN_VM_STAT_TTL_MS = 4000
+let cachedDarwinAvailable: number | null = null
+let cachedDarwinAt = 0
+let darwinRefreshInFlight = false
+
+function parseDarwinVmStatAvailable(output: string): number | null {
+    const pageSizeMatch = /page size of (\d+) bytes/i.exec(output)
+    const pageSize = pageSizeMatch ? Number(pageSizeMatch[1]) : 4096
+    if (!Number.isFinite(pageSize) || pageSize <= 0) return null
+    const readPages = (label: string): number => {
+        const match = new RegExp(`^${label}:\\s+(\\d+)\\.?$`, 'm').exec(output)
+        return match ? Number(match[1]) : 0
+    }
+    const free = readPages('Pages free')
+    const inactive = readPages('Pages inactive')
+    const speculative = readPages('Pages speculative')
+    const purgeable = readPages('Pages purgeable')
+    const pages = free + inactive + speculative + purgeable
+    if (!Number.isFinite(pages) || pages <= 0) return null
+    return Math.min(os.totalmem(), pages * pageSize)
+}
+
+function refreshDarwinAvailableAsync(): void {
+    if (darwinRefreshInFlight) return
+    darwinRefreshInFlight = true
+    execFile('vm_stat', [], { encoding: 'utf8', timeout: 2000 }, (err, stdout) => {
+        darwinRefreshInFlight = false
+        if (err || !stdout) return
+        const parsed = parseDarwinVmStatAvailable(stdout)
+        if (parsed !== null) {
+            cachedDarwinAvailable = parsed
+            cachedDarwinAt = Date.now()
+        }
+    })
+}
+
+/** Prefer Linux MemAvailable and macOS vm_stat (free + inactive + speculative + purgeable); fall back to os.freemem. */
 export function readMemorySnapshot(): MemorySnapshot {
     if (process.platform === 'linux') {
         try {
@@ -25,6 +62,28 @@ export function readMemorySnapshot(): MemorySnapshot {
                 return { available: Number(available[1]) * 1024, total: Number(total[1]) * 1024 }
             }
         } catch { /* fall through */ }
+    } else if (process.platform === 'darwin') {
+        const total = os.totalmem()
+        const now = Date.now()
+        if (cachedDarwinAvailable === null) {
+            try {
+                const stdout = execFileSync('vm_stat', [], { encoding: 'utf8', timeout: 500 })
+                const parsed = parseDarwinVmStatAvailable(stdout)
+                if (parsed !== null) {
+                    cachedDarwinAvailable = parsed
+                    cachedDarwinAt = now
+                }
+            } catch {
+                // Fall back to async refresh + os.freemem
+                refreshDarwinAvailableAsync()
+            }
+        } else if (now - cachedDarwinAt >= DARWIN_VM_STAT_TTL_MS) {
+            refreshDarwinAvailableAsync()
+        }
+        if (cachedDarwinAvailable !== null) {
+            return { available: cachedDarwinAvailable, total }
+        }
+        return { available: os.freemem(), total }
     }
     return { available: os.freemem(), total: os.totalmem() }
 }
@@ -54,6 +113,7 @@ class MemoryGuard {
     private lastActivity = Date.now()
     private lastEmergencyUnload = 0
     private lastSnapshot: MemorySnapshot | null = null
+    private unloading = false
 
     configure(hooks: MemoryGuardHooks, options: { reservedMB?: number; idleUnloadMinutes?: number } = {}): void {
         this.hooks = hooks
@@ -85,17 +145,30 @@ class MemoryGuard {
         return this.lastSnapshot
     }
 
+    private triggerUnload(reason: UnloadReason): void {
+        if (!this.hooks || this.unloading) return
+        this.unloading = true
+        Promise.resolve()
+            .then(() => this.hooks?.unload(reason))
+            .catch(err => {
+                console.error(`[MemoryGuard] Model unload (${reason}) failed:`, err)
+            })
+            .finally(() => {
+                this.unloading = false
+            })
+    }
+
     private check(): void {
         const snap = readMemorySnapshot()
         this.lastSnapshot = snap
-        if (!this.hooks || !this.hooks.isModelActive()) return
+        if (!this.hooks || this.unloading || !this.hooks.isModelActive()) return
 
         if (this.reservedBytes > 0 && snap.available < this.reservedBytes) {
             const now = Date.now()
             if (now - this.lastEmergencyUnload < LOW_MEMORY_COOLDOWN_MS) return
             this.lastEmergencyUnload = now
             console.warn(`[MemoryGuard] Only ${(snap.available / 1048576).toFixed(0)} MB free; unloading the model to avoid swapping`)
-            void this.hooks.unload('low-memory')
+            this.triggerUnload('low-memory')
             return
         }
 
@@ -103,7 +176,7 @@ class MemoryGuard {
             const idleMs = Date.now() - this.lastActivity
             if (idleMs > this.idleMinutes * 60_000) {
                 console.warn(`[MemoryGuard] Model idle for ${Math.round(idleMs / 60_000)} min; unloading`)
-                void this.hooks.unload('idle')
+                this.triggerUnload('idle')
             }
         }
     }

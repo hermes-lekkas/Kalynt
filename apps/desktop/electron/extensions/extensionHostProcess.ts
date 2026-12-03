@@ -6,11 +6,13 @@
 
 import * as path from 'path'
 import * as fs from 'fs'
+import * as os from 'os'
 import Module from 'module'
 import {
   createVSCodeAPI as returnVsCodeAPI,
   createMemento,
   createSecretStorage,
+  EventEmitter,
   ExtensionMode,
   Uri,
   type GlobalMemento,
@@ -66,6 +68,7 @@ export class ExtensionHost {
     process.env.KALYNT_WORKSPACE_PATH
       ? [{ uri: Uri.file(process.env.KALYNT_WORKSPACE_PATH), name: path.basename(process.env.KALYNT_WORKSPACE_PATH), index: 0 }]
       : undefined
+  private workspaceFoldersChangeEmitter = new EventEmitter<{ added: unknown[]; removed: unknown[] }>()
   private nextRequestId = 1
   private pendingResponses: Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }> = new Map()
 
@@ -176,9 +179,18 @@ export class ExtensionHost {
             break
           case 'update-workspace-folders': {
             const folders = (message.payload as { folders?: string[] })?.folders
-            this.workspaceFolders = Array.isArray(folders) && folders.length > 0
+            const prev = this.workspaceFolders ?? []
+            const next = Array.isArray(folders) && folders.length > 0
               ? folders.map((f, index) => ({ uri: Uri.file(f), name: path.basename(f), index }))
-              : undefined
+              : []
+            this.workspaceFolders = next.length > 0 ? next : undefined
+            const prevPaths = new Set(prev.map(f => f.uri.fsPath))
+            const nextPaths = new Set(next.map(f => f.uri.fsPath))
+            const added = next.filter(f => !prevPaths.has(f.uri.fsPath))
+            const removed = prev.filter(f => !nextPaths.has(f.uri.fsPath))
+            if (added.length > 0 || removed.length > 0) {
+              this.workspaceFoldersChangeEmitter.fire({ added, removed })
+            }
             break
           }
           case 'dispose':
@@ -208,10 +220,13 @@ export class ExtensionHost {
     }
   }
 
-  private createExtensionContext(extensionPath: string, manifest: Record<string, unknown>): ExtensionContext {
-    const storagePath = path.join(extensionPath, '.kalynt', 'workspace-storage')
-    const globalStoragePath = path.join(extensionPath, '.kalynt', 'global-storage')
-    const logPath = path.join(extensionPath, '.kalynt', 'logs')
+  private createExtensionContext(id: string, extensionPath: string, manifest: Record<string, unknown>): ExtensionContext {
+    const safeId = id.replace(/[^a-zA-Z0-9._-]/g, '_') || 'extension'
+    const baseDataDir = process.env.KALYNT_USER_DATA || path.join(os.tmpdir(), 'kalynt-extension-host')
+    const stateRoot = path.join(baseDataDir, 'extension-storage', safeId)
+    const storagePath = path.join(stateRoot, 'workspace-storage')
+    const globalStoragePath = path.join(stateRoot, 'global-storage')
+    const logPath = path.join(stateRoot, 'logs')
 
     return {
       subscriptions: [],
@@ -283,7 +298,7 @@ export class ExtensionHost {
       if (this.extensions.has(id)) {
         this.sendMessage({
           type: 'extension-activated',
-          payload: { id, exports: this.extensions.get(id)?.exports }
+          payload: { id, exports: this.serializeSafe(this.extensions.get(id)?.exports) }
         })
         return
       }
@@ -291,7 +306,7 @@ export class ExtensionHost {
       const packageJsonPath = path.join(extensionPath, 'package.json')
       const manifest = JSON.parse(fs.readFileSync(packageJsonPath, 'utf-8')) as Record<string, unknown>
 
-      const context = this.createExtensionContext(extensionPath, manifest)
+      const context = this.createExtensionContext(id, extensionPath, manifest)
 
       // Handle declarative extensions without a JS entrypoint (e.g., themes, grammars, snippets)
       if (!manifest.main || typeof manifest.main !== 'string') {
@@ -323,7 +338,14 @@ export class ExtensionHost {
       const vscode = this.createVSCodeAPI(id, context)
       this.apiFactory.set(id, vscode)
 
-      // Clear require cache to allow reload
+      // Clear require cache for the extension directory so upgraded submodules reload cleanly
+      const normalizedExtRoot = `${extensionPath.replace(/\\/g, '/').replace(/\/+$/, '')}/`
+      for (const cachedKey of Object.keys(require.cache)) {
+        const normalizedKey = cachedKey.replace(/\\/g, '/')
+        if (normalizedKey === normalizedExtRoot.slice(0, -1) || normalizedKey.startsWith(normalizedExtRoot)) {
+          delete require.cache[cachedKey]
+        }
+      }
       delete require.cache[require.resolve(mainPath)]
 
       // eslint-disable-next-line @typescript-eslint/no-var-requires
@@ -537,6 +559,7 @@ export class ExtensionHost {
         return filterInternal ? all.filter(c => !c.startsWith('_')) : all
       },
       getWorkspaceFolders: () => this.workspaceFolders,
+      onDidChangeWorkspaceFolders: this.workspaceFoldersChangeEmitter.event,
       configurationStore: this.configurationStore
     })
   }

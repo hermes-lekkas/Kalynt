@@ -2,8 +2,8 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { useEffect, useRef, useState } from 'react'
-import { Monitor, Moon, Palette, RotateCcw, Sun } from 'lucide-react'
-import { useAppStore, type ThemePreference } from '../../stores/appStore'
+import { Monitor, Palette, RotateCcw } from 'lucide-react'
+import { resolveTheme, useAppStore, type ThemePreference } from '../../stores/appStore'
 import {
     EDITOR_PREF_DEFAULTS,
     useLayoutStore,
@@ -107,10 +107,12 @@ export function GeneralSettings() {
         || minimap !== EDITOR_PREF_DEFAULTS.minimap
         || stickyScroll !== EDITOR_PREF_DEFAULTS.stickyScroll
 
-    const themeChoices: ReadonlyArray<{ id: ThemePreference; label: string; icon: JSX.Element }> = [
-        { id: 'dark', label: 'Dark', icon: <Moon size={14} /> },
-        { id: 'light', label: 'Light', icon: <Sun size={14} /> },
-        { id: 'system', label: 'System', icon: <Monitor size={14} /> }
+    const themeChoices: ReadonlyArray<{ id: ThemePreference; label: string }> = [
+        { id: 'light', label: 'Paper' },
+        { id: 'dark', label: 'Graphite' },
+        { id: 'black', label: 'Black' },
+        { id: 'amoled', label: 'AMOLED Black' },
+        { id: 'system', label: 'System' }
     ]
 
     return (
@@ -132,27 +134,27 @@ export function GeneralSettings() {
             <SettingsSection
                 title="Appearance"
                 description={extensionTheme
-                    ? `Using extension theme “${extensionTheme.label}”. Select Dark, Light, or System to switch back.`
+                    ? `Using extension theme “${extensionTheme.label}”. Choose a built-in appearance to switch back.`
                     : theme === 'system'
-                        ? `Following your operating system (${resolvedTheme === 'light' ? 'Light' : 'Dark'}).`
+                        ? `Following your operating system (${resolvedTheme === 'light' ? 'Paper' : 'Graphite'}).`
                         : undefined}
             >
-                <div className="theme-choice" role="radiogroup" aria-label="Theme">
-                    {themeChoices.map(({ id, label, icon }) => {
+                <div className="theme-choice" role="group" aria-label="Theme">
+                    {themeChoices.map(({ id, label }) => {
                         const selected = !extensionTheme && theme === id
                         return (
                             <button
                                 key={id}
                                 type="button"
-                                role="radio"
-                                aria-checked={selected}
+                                aria-pressed={selected}
                                 className={`theme-choice__card ${selected ? 'is-selected' : ''}`}
                                 onClick={() => setTheme(id)}
                             >
-                                <span className={`theme-choice__preview theme-choice__preview--${id}`} aria-hidden>
+                                <span className="theme-choice__preview"
+                                    data-palette={id === 'system' ? resolveTheme('system') : id} aria-hidden>
                                     <span /><span /><span />
                                 </span>
-                                <span className="theme-choice__label">{icon}{label}</span>
+                                <span className="theme-choice__label">{id === 'system' && <Monitor size={14} aria-hidden />}{label}</span>
                             </button>
                         )
                     })}
@@ -163,13 +165,12 @@ export function GeneralSettings() {
                             <button
                                 key={extTheme.id}
                                 type="button"
-                                role="radio"
-                                aria-checked={selected}
+                                aria-pressed={selected}
                                 className={`theme-choice__card ${selected ? 'is-selected' : ''}`}
                                 title={extTheme.extensionName ? `Contributed by ${extTheme.extensionName}` : extTheme.extensionId}
                                 onClick={() => void selectExtensionTheme(extTheme)}
                             >
-                                <span className={`theme-choice__preview theme-choice__preview--${base}`} aria-hidden>
+                                <span className="theme-choice__preview" data-palette={base} aria-hidden>
                                     <span /><span /><span />
                                 </span>
                                 <span className="theme-choice__label">

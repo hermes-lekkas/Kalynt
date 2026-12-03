@@ -90,6 +90,14 @@
         "productName": "Kalynt",
         "electronVersion": "40.6.1",
         "npmRebuild": false,
+        "protocols": [
+            {
+                "name": "Kalynt",
+                "schemes": [
+                    "kalynt"
+                ]
+            }
+        ],
         "directories": {
             "output": "release"
         },
@@ -152,14 +160,19 @@
                     "to": "bin/KalyntHelper"
                 }
             ],
-            "artifactName": "${productName}-${version}.${ext}",
+            "artifactName": "${productName}-${version}-${arch}.${ext}",
             "category": "public.app-category.developer-tools",
             "hardenedRuntime": true,
+            "entitlements": "build/entitlements.mac.plist",
+            "entitlementsInherit": "build/entitlements.mac.plist",
             "gatekeeperAssess": false
         },
         "linux": {
             "icon": "public/Kalynt.png",
             "executableName": "kalynt",
+            "desktop": {
+                "MimeType": "x-scheme-handler/kalynt;"
+            },
             "target": [
                 "AppImage",
                 "deb"

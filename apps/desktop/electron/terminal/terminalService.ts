@@ -19,6 +19,7 @@ export interface KalyntTerminal extends pty.IPty {
     shell: string
     cwd: string
     env: { [key: string]: string }
+    userEnv?: { [key: string]: string }
     status: 'running' | 'stopped' | 'error'
     lastExitCode?: number
     processType?: 'shell' | 'task' | 'debug'
@@ -135,12 +136,15 @@ export class TerminalService extends EventEmitter {
                 throw spawnError
             }
 
-            // Enhance with metadata
+            const userEnv = options.env ? { ...options.env } : {}
+
+            // Enhance with metadata (store pre-integration env so forks never inherit temp ZDOTDIR)
             ptyProcess.id = options.id
             ptyProcess.title = options.title || `Terminal ${options.id}`
             ptyProcess.shell = shell
             ptyProcess.cwd = cwd
-            ptyProcess.env = integrationSpawn.env
+            ptyProcess.env = env
+            ptyProcess.userEnv = userEnv
             ptyProcess.status = 'running'
             ptyProcess.processType = options.processType || 'shell'
             ptyProcess.metadata = options.metadata || {}
@@ -150,12 +154,14 @@ export class TerminalService extends EventEmitter {
             this.terminalHistory.set(options.id, [])
 
             // Register/update session in sessionManager so saveTerminalState works
+            // Persist ONLY explicit user env overrides, never full host process.env.
             if (isValidSessionId(options.id)) {
                 if (this.sessionManager.getSession(options.id)) {
                     this.sessionManager.updateSession(options.id, {
                         title: ptyProcess.title,
                         shell,
                         cwd,
+                        env: userEnv,
                         cols,
                         rows,
                         status: 'running',
@@ -168,7 +174,7 @@ export class TerminalService extends EventEmitter {
                         title: ptyProcess.title,
                         shell,
                         cwd,
-                        env,
+                        env: userEnv,
                         cols,
                         rows,
                         processType: ptyProcess.processType,
@@ -416,7 +422,7 @@ export class TerminalService extends EventEmitter {
             id: newId,
             shell: source.shell,
             cwd: source.cwd,
-            env: source.env,
+            env: source.userEnv ? { ...source.userEnv } : undefined,
             title: `Fork of ${source.title}`,
             processType: source.processType,
             metadata: { ...source.metadata, forkedFrom: sourceId }
@@ -466,13 +472,14 @@ export class TerminalService extends EventEmitter {
             return { success: false, error: 'Terminal not found' }
         }
 
+        const safeUserEnv = terminal.userEnv ? { ...terminal.userEnv } : {}
         const state = {
             id: terminal.id,
             pid: terminal.pid,
             title: terminal.title,
             shell: terminal.shell,
             cwd: terminal.cwd,
-            env: terminal.env,
+            env: safeUserEnv,
             status: terminal.status,
             processType: terminal.processType,
             metadata: terminal.metadata,
@@ -487,7 +494,7 @@ export class TerminalService extends EventEmitter {
                     title: state.title,
                     shell: state.shell,
                     cwd: state.cwd,
-                    env: state.env,
+                    env: safeUserEnv,
                     processType: state.processType,
                     metadata: state.metadata
                 })
@@ -496,6 +503,7 @@ export class TerminalService extends EventEmitter {
                     title: state.title,
                     shell: state.shell,
                     cwd: state.cwd,
+                    env: safeUserEnv,
                     status: state.status === 'running' ? 'running' : 'stopped',
                     metadata: state.metadata
                 })

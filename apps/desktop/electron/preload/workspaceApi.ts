@@ -197,6 +197,10 @@ export const workspaceApi = {
         createDir: (dirPath: string) => ipcRenderer.invoke('fs:createDir', dirPath),
         delete: (itemPath: string) => ipcRenderer.invoke('fs:delete', itemPath),
         rename: (options: any) => ipcRenderer.invoke('fs:rename', options),
+        copyPath: (options: { source: string; destination: string; overwrite?: boolean }) =>
+            ipcRenderer.invoke('fs:copyPath', options),
+        indexWorkspace: (options: { dirPath: string; maxFiles?: number; maxFileBytes?: number }) =>
+            ipcRenderer.invoke('fs:indexWorkspace', options),
         watchDir: (options: any) => ipcRenderer.invoke('fs:watchDir', options),
         unwatchDir: (id: string) => ipcRenderer.invoke('fs:unwatchDir', id),
         onChange: (callback: (data: any) => void) => {
@@ -210,7 +214,7 @@ export const workspaceApi = {
             ipcRenderer.removeAllListeners('fs:change')
         },
         backupWorkspace: () => ipcRenderer.invoke('fs:backup'),
-        search: (options: { searchPath: string; pattern: string; filePattern?: string; maxResults?: number }) => 
+        search: (options: { searchPath: string; pattern: string; filePattern?: string; maxResults?: number; caseSensitive?: boolean; regex?: boolean; wholeWord?: boolean; exclude?: string[] }) =>
             ipcRenderer.invoke('fs:search', options)
     },
 

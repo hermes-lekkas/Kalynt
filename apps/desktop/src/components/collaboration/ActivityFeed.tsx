@@ -15,7 +15,7 @@ const ICONS: Record<ActivityType, typeof UserPlus> = {
 
 const VERB: Record<ActivityType, string> = {
     join: 'joined', leave: 'left', chat: 'sent a message', edit: 'edited', file: 'shared a file',
-    task: 'updated a task', permission: 'changed permissions', ban: 'was banned', kick: 'was removed'
+    task: 'updated a task', permission: 'changed permissions', ban: 'banned a member', kick: 'removed a member'
 }
 
 function when(ts: number): string {
@@ -52,7 +52,10 @@ export default function ActivityFeed({ activities, members, onClear }: ActivityF
                         <li key={a.id} className={`activity__item activity__item--${a.type}`}>
                             <Icon size={14} className="activity__icon" aria-hidden />
                             <p className="activity__text">
-                                <strong>{nameOf(a)}</strong> {VERB[a.type] ?? a.type}{a.details ? `: ${a.details}` : ''}
+                                <strong>{nameOf(a)}</strong>{' '}
+                                {(a.type === 'ban' || a.type === 'kick') && a.details
+                                    ? `${a.details.charAt(0).toLowerCase()}${a.details.slice(1)}`
+                                    : `${VERB[a.type] ?? a.type}${a.details ? `: ${a.details}` : ''}`}
                             </p>
                             <time className="activity__time">{when(a.timestamp)}</time>
                         </li>

@@ -8,15 +8,20 @@ import type { DiffLine } from './types'
 
 type Op = { type: 'context' | 'add' | 'remove'; text: string }
 
-function myers(a: string[], b: string[]): Op[] {
+const MAX_D = 1500
+
+function myers(a: string[], b: string[]): Op[] | null {
     const n = a.length
     const m = b.length
+    if (n === 0) return b.map(text => ({ type: 'add' as const, text }))
+    if (m === 0) return a.map(text => ({ type: 'remove' as const, text }))
     const max = n + m
-    const offset = max + 1
-    const v = new Int32Array(2 * max + 3)
+    const limit = Math.min(max, MAX_D)
+    const offset = limit + 1
+    const v = new Int32Array(2 * limit + 3)
     const trace: Int32Array[] = []
     let found = false
-    for (let d = 0; d <= max && !found; d++) {
+    for (let d = 0; d <= limit && !found; d++) {
         trace.push(v.slice())
         for (let k = -d; k <= d; k += 2) {
             let x = k === -d || (k !== d && v[offset + k - 1] < v[offset + k + 1]) ? v[offset + k + 1] : v[offset + k - 1] + 1
@@ -26,6 +31,7 @@ function myers(a: string[], b: string[]): Op[] {
             if (x >= n && y >= m) { found = true; break }
         }
     }
+    if (!found) return null
     // Walk the trace backwards to recover the edit script.
     const ops: Op[] = []
     let x = n
@@ -60,9 +66,17 @@ export function diffLines(before: string | null, after: string, context = 3): { 
     while (head < a.length && head < b.length && a[head] === b[head]) head++
     let tail = 0
     while (tail < a.length - head && tail < b.length - head && a[a.length - 1 - tail] === b[b.length - 1 - tail]) tail++
+    const middle = myers(a.slice(head, a.length - tail), b.slice(head, b.length - tail))
+    if (middle === null) {
+        return {
+            lines: [{ type: 'gap', text: `Large change: ${a.length} → ${b.length} lines` }],
+            added: b.length - head - tail,
+            removed: a.length - head - tail
+        }
+    }
     const ops: Op[] = [
         ...a.slice(0, head).map(text => ({ type: 'context' as const, text })),
-        ...myers(a.slice(head, a.length - tail), b.slice(head, b.length - tail)),
+        ...middle,
         ...a.slice(a.length - tail).map(text => ({ type: 'context' as const, text }))
     ]
 

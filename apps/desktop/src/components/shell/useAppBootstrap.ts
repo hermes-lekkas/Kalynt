@@ -21,6 +21,7 @@ import { logger } from '../../utils/logger'
 export function useAppBootstrap(): { ready: boolean } {
     const initialize = useAppStore(s => s.initialize)
     const theme = useAppStore(s => s.theme)
+    const extensionTheme = useAppStore(s => s.extensionTheme)
     const initializeUpdates = useUpdateStore(s => s.initialize)
     const [ready, setReady] = useState(false)
     usePerformanceAcceleration()
@@ -28,6 +29,10 @@ export function useAppBootstrap(): { ready: boolean } {
     // Theme lives on <html> so portals, splash, and scrollbars stay in sync,
     // including live updates when following the OS colour scheme.
     useEffect(() => {
+        if (extensionTheme) {
+            document.documentElement.dataset.theme = useAppStore.getState().resolvedTheme
+            return
+        }
         const apply = () => {
             const resolved = resolveTheme(theme)
             document.documentElement.dataset.theme = resolved
@@ -38,7 +43,7 @@ export function useAppBootstrap(): { ready: boolean } {
         const mq = window.matchMedia('(prefers-color-scheme: light)')
         mq.addEventListener('change', apply)
         return () => mq.removeEventListener('change', apply)
-    }, [theme])
+    }, [theme, extensionTheme])
 
     useEffect(() => {
         let cancelled = false

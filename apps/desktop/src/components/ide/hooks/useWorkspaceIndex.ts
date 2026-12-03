@@ -26,7 +26,7 @@ async function collectViaGlob(root: string): Promise<FileItem[] | null> {
     const glob = window.electronAPI?.agent?.glob
     if (typeof glob !== 'function') return null
     try {
-        const res = await glob({ pattern: '**/*', path: root, limit: 1000 })
+        const res = await glob({ pattern: '**/*', path: root, limit: 10000 })
         if (!res?.ok || !Array.isArray(res.files)) return null
         // If truncated on a huge repo, still return the fast 1000 most-recent files
         // rather than blocking the renderer with thousands of IPC readDir calls.

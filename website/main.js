@@ -30,13 +30,22 @@ async function updateDownloads() {
   } finally { clearTimeout(timeout); }
 }
 document.querySelectorAll('[data-copy]').forEach(button => {
+  const originalNodes = Array.from(button.childNodes).map(n => n.cloneNode(true));
+  let resetTimer = null;
   button.addEventListener('click', async () => {
     const text = document.getElementById(button.dataset.copy)?.textContent;
     if (!text) return;
+    if (resetTimer) {
+      clearTimeout(resetTimer);
+      resetTimer = null;
+    }
     try {
       await navigator.clipboard.writeText(text.trim());
       button.textContent = 'Copied';
-      setTimeout(() => { button.textContent = 'Copy ↗'; }, 1800);
+      resetTimer = setTimeout(() => {
+        button.replaceChildren(...originalNodes.map(n => n.cloneNode(true)));
+        resetTimer = null;
+      }, 1800);
     } catch { button.textContent = 'Select and copy the prompt above'; }
   });
 });

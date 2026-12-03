@@ -244,8 +244,8 @@ export async function verifyUpdate(
         }
     }
 
-    // Fail closed: minimum signed frame is 8 (ts) + 1 (len) + 1 (peerId) + 32 (hmac) + 1 (payload) = 43 bytes
-    if (signedUpdate.length < 43) {
+    // Fail closed: minimum signed frame is 8 (ts) + 1 (len) + 1 (peerId) + 32 (hmac) = 42 bytes
+    if (signedUpdate.length < 42) {
         console.warn('[Integrity] Rejecting undersized unsigned packet for room:', keyId.substring(0, 8))
         return null
     }

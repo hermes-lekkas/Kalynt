@@ -6,6 +6,7 @@
  */
 import path from 'node:path'
 import fs from 'node:fs'
+import { StringDecoder } from 'node:string_decoder'
 import { pathToFileURL } from 'node:url'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { shell } from 'electron'
@@ -35,6 +36,13 @@ const DEFAULT_RUN_LIMIT_MS = 5 * 60_000
 const COMPILE_LIMIT_MS = 2 * 60_000
 const COMMAND_LIMIT_MS = 30_000
 const HTML_PREVIEW_TTL_MS = 10 * 60_000
+const MAX_CAPTURE_CHARS = 2 * 1024 * 1024
+
+function appendCappedTail(current: string, chunk: string): string {
+    if (!chunk) return current
+    const combined = current + chunk
+    return combined.length > MAX_CAPTURE_CHARS ? combined.slice(-MAX_CAPTURE_CHARS) : combined
+}
 
 /** Removes any temporary HTML preview files created for unsaved HTML runs. */
 export async function cleanupHtmlPreviewFiles(): Promise<void> {
@@ -127,13 +135,21 @@ export function registerCodeExecutionHandlers(
             proc.stdin?.on('error', () => undefined)
             if (stdin !== undefined) proc.stdin?.end(stdin)
 
-            const forward = (type: 'stdout' | 'stderr') => (data: Buffer) => {
-                const text = data.toString()
-                result[type] += text
+            const decoders = {
+                stdout: new StringDecoder('utf8'),
+                stderr: new StringDecoder('utf8')
+            }
+            const pushChunk = (type: 'stdout' | 'stderr', text: string) => {
+                if (!text) return
+                result[type] = appendCappedTail(result[type], text)
                 emit('code:output', { id, type, data: text })
             }
-            proc.stdout?.on('data', forward('stdout'))
-            proc.stderr?.on('data', forward('stderr'))
+            const flushDecoders = () => {
+                pushChunk('stdout', decoders.stdout.end())
+                pushChunk('stderr', decoders.stderr.end())
+            }
+            proc.stdout?.on('data', (data: Buffer) => pushChunk('stdout', decoders.stdout.write(data)))
+            proc.stderr?.on('data', (data: Buffer) => pushChunk('stderr', decoders.stderr.write(data)))
 
             const timer = limitMs > 0 ? setTimeout(() => {
                 result.timedOut = true
@@ -141,16 +157,23 @@ export function registerCodeExecutionHandlers(
                 void killProcessTree(proc)
             }, limitMs) : null
 
-            proc.on('error', err => {
+            let settled = false
+            const settle = (finalResult: StepResult) => {
+                if (settled) return
+                settled = true
                 if (timer) clearTimeout(timer)
                 if (runningProcesses.get(id) === proc) runningProcesses.delete(id)
+                resolve(finalResult)
+            }
+
+            proc.on('error', err => {
+                flushDecoders()
                 const missing = (err as NodeJS.ErrnoException).code === 'ENOENT'
-                resolve({ ...result, error: missing ? `${path.basename(s.command)} isn't installed or isn't on PATH` : err.message })
+                settle({ ...result, error: missing ? `${path.basename(s.command)} isn't installed or isn't on PATH` : err.message })
             })
             proc.on('close', (code, signal) => {
-                if (timer) clearTimeout(timer)
-                if (runningProcesses.get(id) === proc) runningProcesses.delete(id)
-                resolve({ ...result, code, signal })
+                flushDecoders()
+                settle({ ...result, code, signal })
             })
         })
 
@@ -197,7 +220,10 @@ export function registerCodeExecutionHandlers(
                     htmlCleanupTimers.add(timer)
                 }
                 await shell.openExternal(pathToFileURL(script).href)
-                return { success: true, stdout: `Opened ${path.basename(script)} in your browser`, stderr: '', exitCode: 0 }
+                const message = `Opened ${path.basename(script)} in your browser`
+                emit('code:output', { id, type: 'stdout', data: `${message}\n` })
+                emit('code:exit', { id, exitCode: 0, signal: null, phase: 'run' })
+                return { success: true, stdout: message, stderr: '', exitCode: 0 }
             }
 
             const plan = await planRun(language, script, buildDir, workspace, safeId)
@@ -262,12 +288,19 @@ export function registerCodeExecutionHandlers(
             const proc = spawn(wrapped.command, wrapped.args, { cwd: safeCwd, shell: false, windowsHide: true, windowsVerbatimArguments: wrapped.windowsVerbatimArguments, env: safeEnv({ NO_UPDATE_NOTIFIER: '1' }) })
             runningProcesses.set(runId, proc)
             let output = ''
+            const stdoutDecoder = new StringDecoder('utf8')
+            const stderrDecoder = new StringDecoder('utf8')
             proc.stdin?.on('error', () => undefined)
-            proc.stdout?.on('data', d => { output += d.toString() })
-            proc.stderr?.on('data', d => { output += d.toString() })
+            proc.stdout?.on('data', (d: Buffer) => { output = appendCappedTail(output, stdoutDecoder.write(d)) })
+            proc.stderr?.on('data', (d: Buffer) => { output = appendCappedTail(output, stderrDecoder.write(d)) })
             const timer = setTimeout(() => void killProcessTree(proc), COMMAND_LIMIT_MS)
+            let settled = false
             const done = (partial: Partial<StepResult>) => {
+                if (settled) return
+                settled = true
                 clearTimeout(timer)
+                output = appendCappedTail(output, stdoutDecoder.end())
+                output = appendCappedTail(output, stderrDecoder.end())
                 if (runningProcesses.get(runId) === proc) runningProcesses.delete(runId)
                 resolve({ code: null, signal: null, stderr: '', timedOut: false, ...partial, stdout: output })
             }

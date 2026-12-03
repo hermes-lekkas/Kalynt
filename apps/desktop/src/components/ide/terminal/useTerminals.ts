@@ -13,7 +13,7 @@ import { WebLinksAddon } from '@xterm/addon-web-links'
 import { Unicode11Addon } from '@xterm/addon-unicode11'
 import { v4 as uuidv4 } from 'uuid'
 import { useAppStore } from '../../../stores/appStore'
-import { TERMINAL_DARK, TERMINAL_FONT, TERMINAL_LIGHT } from './xtermThemes'
+import { terminalPalette, TERMINAL_FONT } from './xtermThemes'
 import { createFileLinkProvider } from './fileLinkProvider'
 import '@xterm/xterm/css/xterm.css'
 
@@ -89,7 +89,7 @@ export interface TerminalKeyHandlers {
 }
 
 export function useTerminals(folder: string | null, visible: boolean, keys: TerminalKeyHandlers) {
-    const theme = useAppStore(s => s.theme)
+    const theme = useAppStore(s => s.resolvedTheme)
     const fallbackShell = window.electronAPI?.platform === 'win32' ? 'powershell.exe' : '/bin/bash'
     const [tabs, setTabs] = useState<TerminalTab[]>([])
     const [activeId, setActiveId] = useState<string | null>(null)
@@ -145,7 +145,7 @@ export function useTerminals(folder: string | null, visible: boolean, keys: Term
     }, [])
 
     useEffect(() => {
-        const palette = theme === 'light' ? TERMINAL_LIGHT : TERMINAL_DARK
+        const palette = terminalPalette(theme)
         instances.current.forEach(i => { i.xterm.options.theme = { ...palette } })
     }, [theme])
 
@@ -198,7 +198,7 @@ export function useTerminals(folder: string | null, visible: boolean, keys: Term
             cursorStyle: 'bar',
             allowProposedApi: true,
             scrollback: 5000,
-            theme: themeRef.current === 'light' ? TERMINAL_LIGHT : TERMINAL_DARK
+            theme: terminalPalette(themeRef.current)
         })
         const fit = new FitAddon()
         const search = new SearchAddon()

@@ -61,10 +61,12 @@ function shellKind(shell: string): 'bash' | 'zsh' | 'fish' | 'pwsh' | 'unknown' 
 }
 
 function unescapeOscField(value: string): string {
-    return value
-        .replace(/\\x3b/gi, ';')
-        .replace(/\\n/g, '\n')
-        .replace(/\\\\/g, '\\')
+    return value.replace(/\\(x3b|n|\\)/gi, (_match, seq: string) => {
+        const lower = seq.toLowerCase()
+        if (lower === 'x3b') return ';'
+        if (lower === 'n') return '\n'
+        return '\\'
+    })
 }
 
 export function buildShellIntegrationScript(shell: string): string {
@@ -76,6 +78,14 @@ export function buildShellIntegrationScript(shell: string): string {
             '__kalynt_in_prompt=1',
             '__kalynt_in_command=0',
             '__kalynt_last_status=0',
+            '__kalynt_prev_debug_cmd=""',
+            '__kalynt_prev_debug_raw="$(trap -p DEBUG 2>/dev/null || true)"',
+            'if [[ -n "$__kalynt_prev_debug_raw" && "$__kalynt_prev_debug_raw" != *"__kalynt_preexec"* ]]; then',
+            '  __kalynt_prev_debug_cmd="${__kalynt_prev_debug_raw#trap -- \'}"',
+            '  __kalynt_prev_debug_cmd="${__kalynt_prev_debug_cmd%\' DEBUG}"',
+            '  __kalynt_prev_debug_cmd="${__kalynt_prev_debug_cmd//\'\\\'\'/\'}"',
+            'fi',
+            'unset __kalynt_prev_debug_raw',
             '__kalynt_escape() {',
             '  local s="$1"',
             '  s="${s//\\\\/\\\\\\\\}"',
@@ -92,6 +102,9 @@ export function buildShellIntegrationScript(shell: string): string {
             '    printf \'\\033]633;A;%s\\007\' "$PWD"',
             '    printf \'\\033]633;B;%s\\007\' "$(__kalynt_escape "$__kalynt_cmd")"',
             '    printf \'\\033]633;C;%s\\007\' "$PWD"',
+            '  fi',
+            '  if [[ -n "${__kalynt_prev_debug_cmd:-}" ]]; then',
+            '    eval "$__kalynt_prev_debug_cmd"',
             '  fi',
             '}',
             '__kalynt_cmd_end() {',
@@ -115,7 +128,16 @@ export function buildShellIntegrationScript(shell: string): string {
             'elif [[ -z "${PROMPT_COMMAND:-}" ]]; then',
             '  PROMPT_COMMAND="__kalynt_cmd_end; __kalynt_prompt_end"',
             'elif [[ "$PROMPT_COMMAND" != *"__kalynt_cmd_end"* ]]; then',
-            '  PROMPT_COMMAND="__kalynt_cmd_end; ${PROMPT_COMMAND}; __kalynt_prompt_end"',
+            '  __kalynt_pc="${PROMPT_COMMAND}"',
+            '  while [[ "$__kalynt_pc" == *[[:space:];] ]]; do',
+            '    __kalynt_pc="${__kalynt_pc%?}"',
+            '  done',
+            '  if [[ -n "$__kalynt_pc" ]]; then',
+            '    PROMPT_COMMAND="__kalynt_cmd_end; ${__kalynt_pc}; __kalynt_prompt_end"',
+            '  else',
+            '    PROMPT_COMMAND="__kalynt_cmd_end; __kalynt_prompt_end"',
+            '  fi',
+            '  unset __kalynt_pc',
             'fi',
             'trap \'__kalynt_preexec\' DEBUG',
             ''

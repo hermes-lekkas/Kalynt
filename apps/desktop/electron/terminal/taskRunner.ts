@@ -8,10 +8,21 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { app } from 'electron'
 import treeKill from 'tree-kill'
+import { findBinary, wrapWindowsCommand } from '../handlers/code-exec/binaries'
+import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { createDefaultTaskProviders } from './taskProviders'
 import type { TaskDefinition, TaskExecution, TaskProvider } from './taskTypes'
 
 export type { TaskDefinition, TaskExecution, TaskProvider } from './taskTypes'
+
+const MAX_EXECUTION_OUTPUT_CHARS = 1024 * 1024 // 1 MB tail per execution
+const MAX_COMPLETED_EXECUTIONS = 50
+
+function appendCappedOutput(current: string, chunk: string): string {
+    if (!chunk) return current
+    const combined = current + chunk
+    return combined.length > MAX_EXECUTION_OUTPUT_CHARS ? combined.slice(-MAX_EXECUTION_OUTPUT_CHARS) : combined
+}
 
 function isPidAlive(pid: number): boolean {
     try {
@@ -150,13 +161,13 @@ export class TaskRunnerService extends EventEmitter {
             }
 
             let command = resolvedTask.command
-            const args = resolvedTask.args || []
-            let shell = true
+            let args = resolvedTask.args || []
+            const isShellTask = resolvedTask.type === 'shell'
             const currentPlatform = process.platform
             const taskCwd = resolvedTask.cwd || process.cwd()
 
-            // Enhance PATH with bundled binaries when running inside Electron
-            let enhancedPath = process.env.PATH || ''
+            // Enhance PATH with bundled binaries and Kalynt-managed runtimes
+            let enhancedPath = withManagedPath(resolvedTask.env?.PATH ?? process.env.PATH ?? '')
             if (app && typeof app.getAppPath === 'function') {
                 const bundledBinPath = app.isPackaged
                     ? path.join(process.resourcesPath, 'bin')
@@ -171,9 +182,7 @@ export class TaskRunnerService extends EventEmitter {
             // (e.g., preserve `pip`, `pytest`, etc. for python tasks).
             switch (resolvedTask.type) {
                 case 'shell':
-                    break
                 case 'process':
-                    shell = false
                     break
                 case 'npm':
                     if (!command || command === 'npm') {
@@ -209,14 +218,30 @@ export class TaskRunnerService extends EventEmitter {
                     break
             }
 
+            let windowsVerbatimArguments: boolean | undefined
+            if (!isShellTask) {
+                if (command && !path.isAbsolute(command) && !command.includes(path.sep) && !command.includes('/')) {
+                    const bare = command.replace(/\.(exe|cmd|bat)$/i, '')
+                    const resolvedBin = await findBinary(bare, taskCwd)
+                    if (resolvedBin) command = resolvedBin
+                }
+                const wrapped = wrapWindowsCommand(command, args)
+                command = wrapped.command
+                args = wrapped.args
+                windowsVerbatimArguments = wrapped.windowsVerbatimArguments
+            }
+
             const childProcess: ChildProcessWithoutNullStreams = spawn(command, args, {
                 cwd: taskCwd,
                 env: {
                     ...process.env,
+                    ...managedEnv(),
                     ...resolvedTask.env,
                     PATH: enhancedPath
                 },
-                shell,
+                shell: isShellTask,
+                windowsHide: true,
+                windowsVerbatimArguments,
                 detached: currentPlatform !== 'win32',
                 stdio: ['pipe', 'pipe', 'pipe']
             })
@@ -228,8 +253,8 @@ export class TaskRunnerService extends EventEmitter {
 
             const collectOutput = (data: Buffer, type: 'stdout' | 'stderr') => {
                 const text = data.toString()
-                output += text
-                execution.output += text
+                output = appendCappedOutput(output, text)
+                execution.output = appendCappedOutput(execution.output, text)
 
                 // Single source of truth: handlers/terminal.ts forwards tasks:* to the renderer.
                 this.emit('task_output', {
@@ -244,11 +269,13 @@ export class TaskRunnerService extends EventEmitter {
 
             childProcess.on('exit', (code: number | null) => {
                 if (execution.status === 'cancelled') {
+                    this.evictCompletedExecutions()
                     return
                 }
                 execution.endTime = Date.now()
                 execution.exitCode = code ?? undefined
                 execution.status = code === 0 ? 'succeeded' : 'failed'
+                this.evictCompletedExecutions()
 
                 this.emit('task_completed', {
                     executionId,
@@ -261,10 +288,12 @@ export class TaskRunnerService extends EventEmitter {
 
             childProcess.on('error', (error: Error) => {
                 if (execution.status === 'cancelled') {
+                    this.evictCompletedExecutions()
                     return
                 }
                 execution.endTime = Date.now()
                 execution.status = 'failed'
+                this.evictCompletedExecutions()
 
                 this.emit('task_error', {
                     executionId,
@@ -286,6 +315,7 @@ export class TaskRunnerService extends EventEmitter {
         try {
             execution.status = 'cancelled'
             execution.endTime = Date.now()
+            this.evictCompletedExecutions()
             const result = await killProcessTree(execution.process)
 
             this.emit('task_cancelled', { executionId })
@@ -330,6 +360,19 @@ export class TaskRunnerService extends EventEmitter {
 
     async getTaskExecution(executionId: string): Promise<TaskExecution | undefined> {
         return this.executions.get(executionId)
+    }
+
+    private evictCompletedExecutions(): void {
+        const completed: TaskExecution[] = []
+        for (const execution of this.executions.values()) {
+            if (execution.status !== 'running') completed.push(execution)
+        }
+        if (completed.length <= MAX_COMPLETED_EXECUTIONS) return
+        completed.sort((a, b) => (a.endTime ?? a.startTime) - (b.endTime ?? b.startTime))
+        const toRemove = completed.length - MAX_COMPLETED_EXECUTIONS
+        for (let i = 0; i < toRemove; i++) {
+            this.executions.delete(completed[i].id)
+        }
     }
 
     private async resolveTask(task: TaskDefinition): Promise<TaskDefinition> {

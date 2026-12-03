@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { performanceDiagnosticService, type DiagnosticResult } from '../../services/performanceDiagnosticService'
 import { Button, ProgressBar, Select } from '../ui'
 import { AimeSettings } from './AimeSettings'
@@ -30,8 +30,19 @@ export default function PerformanceSettings() {
     const [running, setRunning] = useState(false)
     const [progress, setProgress] = useState(0)
     const [result, setResult] = useState<DiagnosticResult | null>(null)
+    const [error, setError] = useState<string | null>(null)
+    const mountedRef = useRef(true)
+    const resetTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
     const perfApi = window.electronAPI?.performance
     const isDesktop = window.electronAPI?.platform !== 'browser' && Boolean(perfApi)
+
+    useEffect(() => {
+        mountedRef.current = true
+        return () => {
+            mountedRef.current = false
+            if (resetTimerRef.current) clearTimeout(resetTimerRef.current)
+        }
+    }, [])
 
     useEffect(() => {
         if (!isDesktop || !perfApi) return
@@ -52,20 +63,29 @@ export default function PerformanceSettings() {
 
     const changeMode = async (next: Mode) => {
         setMode(next)
-        await perfApi?.setMode(next)
+        try {
+            await perfApi?.setMode(next)
+        } catch {
+            // Non-fatal in web/preview builds
+        }
     }
 
     const diagnose = async () => {
         setRunning(true)
+        setError(null)
         setProgress(0.1)
         try {
             const cpu = await performanceDiagnosticService.runCPUBenchmark()
+            if (!mountedRef.current) return
             setProgress(0.45)
             const ipc = await performanceDiagnosticService.measureIPCLatency()
+            if (!mountedRef.current) return
             setProgress(0.7)
             const disk = await performanceDiagnosticService.measureDiskSpeed()
+            if (!mountedRef.current) return
             setProgress(0.9)
             const bootTime = await perfApi?.getBootTime()
+            if (!mountedRef.current) return
             setResult({
                 bootTime: bootTime || 0,
                 ipcLatency: Math.round(ipc * 100) / 100,
@@ -75,8 +95,16 @@ export default function PerformanceSettings() {
                 timestamp: Date.now()
             })
             setProgress(1)
+        } catch (e) {
+            if (mountedRef.current) {
+                setError(e instanceof Error ? e.message : 'Speed check failed.')
+            }
         } finally {
-            setTimeout(() => { setRunning(false); setProgress(0) }, 300)
+            resetTimerRef.current = setTimeout(() => {
+                if (!mountedRef.current) return
+                setRunning(false)
+                setProgress(0)
+            }, 300)
         }
     }
 
@@ -104,6 +132,7 @@ export default function PerformanceSettings() {
                 actions={<Button size="sm" loading={running} onClick={diagnose}>{result ? 'Run again' : 'Run check'}</Button>}
             >
                 {running && <ProgressBar value={progress} tone="agent" label="Speed check progress" />}
+                {error && !running && <p className="set-note">{error}</p>}
                 {result && !running && (
                     <dl className="perf-results">
                         <div><dt>Start-up time</dt><dd>{result.bootTime ? `${(result.bootTime / 1000).toFixed(1)} s` : '–'}</dd></div>

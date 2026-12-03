@@ -14,8 +14,6 @@ import { RecentCommands } from './terminal/RecentCommands'
 import { ProblemsPanel } from './problems/ProblemsPanel'
 import type { RunnerApi } from './hooks/useRunner'
 
-type PanelTabId = BottomTab | 'problems'
-
 interface BottomPanelProps {
     folder: string | null
     runner: RunnerApi
@@ -26,18 +24,17 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
     const { bottomOpen, bottomHeight, bottomTab, setBottomOpen, setBottomHeight, setBottomTab } = useLayoutStore()
     const diagCounts = useDiagnosticsStore(s => s.counts)
 
-    const [problemsActive, setProblemsActive] = useState(false)
     const [searchOpen, setSearchOpen] = useState(false)
     const [debugReplInput, setDebugReplInput] = useState('')
     const panelRef = useRef<HTMLElement>(null)
     const taskMenu = useMenuAnchor()
 
-    const effectiveTab: PanelTabId = problemsActive ? 'problems' : bottomTab
-    const terminalVisible = active && bottomOpen && effectiveTab === 'terminal'
+    const terminalVisible = active && bottomOpen && bottomTab === 'terminal'
     const terminals = useTerminals(folder, terminalVisible, { onSearch: () => setSearchOpen(true) })
 
-    // Keep Monaco workspace TS/JS types & LSP workspace synced lazily without loading Monaco eagerly on boot.
+    // Keep Monaco workspace TS/JS types & LSP workspace synced lazily only once a folder is open.
     useEffect(() => {
+        if (!folder) return
         let cancelled = false
         let cleanup: (() => void) | undefined
         void import('./editor/monacoSetup')
@@ -51,25 +48,23 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
         }
     }, [folder])
 
-    // Sync local Problems tab override when layoutStore switches bottom tabs or custom events fire.
-    useEffect(() => {
-        setProblemsActive(false)
-    }, [bottomTab])
-
     const addTerminal = terminals.add
     useEffect(() => {
         const onOpenProblems = () => {
+            setBottomTab('problems')
             setBottomOpen(true)
-            setProblemsActive(true)
         }
-        const onBottomTab = () => {
-            setProblemsActive(false)
+        const onBottomTab = (e: Event) => {
+            const detail = (e as CustomEvent<{ tab?: BottomTab }>).detail
+            if (detail?.tab) {
+                setBottomTab(detail.tab)
+                setBottomOpen(true)
+            }
         }
         const onOpenTerminalAt = (e: Event) => {
             const detail = (e as CustomEvent<{ cwd?: string }>).detail
             const cwd = typeof detail?.cwd === 'string' ? detail.cwd : undefined
             e.preventDefault()
-            setProblemsActive(false)
             setBottomTab('terminal')
             setBottomOpen(true)
             addTerminal(undefined, cwd)
@@ -102,13 +97,8 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
         return () => el.removeEventListener('keydown', onKeyDown, true)
     }, [terminalVisible])
 
-    const handleTabChange = (id: PanelTabId) => {
-        if (id === 'problems') {
-            setProblemsActive(true)
-        } else {
-            setProblemsActive(false)
-            setBottomTab(id)
-        }
+    const handleTabChange = (id: BottomTab) => {
+        setBottomTab(id)
     }
 
     const problemBadge = useMemo(() => {
@@ -137,8 +127,8 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
         { id: 'debug' as const, label: 'Debug', badge: runner.isDebugging ? <StatusDot tone="danger" pulse /> : undefined }
     ]
 
-    const outputFor = (tab: Exclude<BottomTab, 'terminal'>) => ({
-        output: { content: runner.runOutput, running: runner.isRunning, empty: 'Run a file with F5 to see its output here.' },
+    const outputFor = (tab: Exclude<BottomTab, 'terminal' | 'problems'>) => ({
+        output: { content: runner.runOutput, running: runner.isRunning, empty: 'Run a file with Ctrl+F5 to see its output here.' },
         build: { content: runner.buildOutput, running: runner.isBuilding, empty: 'Build the project with Ctrl+Shift+B to see build output here.' },
         debug: { content: runner.debugOutput, running: runner.isDebugging, empty: 'Start debugging to inspect output and evaluate expressions here.' }
     }[tab])
@@ -177,9 +167,9 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
                 panelRef={panelRef}
             />
             <header className="bottom-panel__head">
-                <Tabs size="sm" ariaLabel="Panel views" value={effectiveTab} onChange={handleTabChange} items={tabs} idPrefix="bottom" />
+                <Tabs size="sm" ariaLabel="Panel views" value={bottomTab} onChange={handleTabChange} items={tabs} idPrefix="bottom" />
                 <div className="bottom-panel__actions">
-                    {effectiveTab === 'terminal' ? (
+                    {bottomTab === 'terminal' ? (
                         <>
                             {terminals.tabs.length > 1 && (
                                 <div className="term-switch" role="tablist" aria-label="Terminals">
@@ -206,9 +196,9 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
                             <IconButton size="sm" label="Clear terminal" icon={<Eraser size={14} />} onClick={terminals.clear} disabled={!terminals.activeId} />
                             <IconButton size="sm" label="New terminal" icon={<Plus size={15} />} onClick={() => terminals.add()} />
                         </>
-                    ) : effectiveTab === 'problems' ? null : (
+                    ) : bottomTab === 'problems' ? null : (
                         <>
-                            {effectiveTab === 'build' && (
+                            {bottomTab === 'build' && (
                                 <>
                                     <IconButton
                                         size="sm"
@@ -236,7 +226,7 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
                                     )}
                                 </>
                             )}
-                            <IconButton size="sm" label="Clear output" icon={<Eraser size={14} />} onClick={() => runner.clearOutput(effectiveTab)} />
+                            <IconButton size="sm" label="Clear output" icon={<Eraser size={14} />} onClick={() => runner.clearOutput(bottomTab)} />
                         </>
                     )}
                     <IconButton size="sm" label="Hide panel" shortcut={formatShortcut('Ctrl+`')} icon={<ChevronDown size={15} />} onClick={() => setBottomOpen(false)} />
@@ -244,12 +234,12 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
             </header>
 
             <div className="bottom-panel__body">
-                <div className="bottom-panel__view" hidden={effectiveTab !== 'problems'} id="bottom-panel-problems" role="tabpanel" aria-labelledby="bottom-tab-problems">
+                <div className="bottom-panel__view" hidden={bottomTab !== 'problems'} id="bottom-panel-problems" role="tabpanel" aria-labelledby="bottom-tab-problems">
                     <RegionBoundary name="Problems">
                         <ProblemsPanel folder={folder} />
                     </RegionBoundary>
                 </div>
-                <div className="bottom-panel__view" hidden={effectiveTab !== 'terminal'} id="bottom-panel-terminal" role="tabpanel" aria-labelledby="bottom-tab-terminal">
+                <div className="bottom-panel__view" hidden={bottomTab !== 'terminal'} id="bottom-panel-terminal" role="tabpanel" aria-labelledby="bottom-tab-terminal">
                     <RegionBoundary name="Terminal">
                         <TerminalPane terminals={terminals} searchOpen={searchOpen} onCloseSearch={() => setSearchOpen(false)} />
                     </RegionBoundary>
@@ -257,11 +247,12 @@ export function BottomPanel({ folder, runner, active }: BottomPanelProps) {
                 {(['output', 'build', 'debug'] as const).map(tab => {
                     const view = outputFor(tab)
                     return (
-                        <div key={tab} className="bottom-panel__view" hidden={effectiveTab !== tab} id={`bottom-panel-${tab}`} role="tabpanel" aria-labelledby={`bottom-tab-${tab}`}>
+                        <div key={tab} className="bottom-panel__view" hidden={bottomTab !== tab} id={`bottom-panel-${tab}`} role="tabpanel" aria-labelledby={`bottom-tab-${tab}`}>
                             <OutputView
+                                folder={folder}
                                 content={view.content}
                                 running={view.running}
-                                visible={active && bottomOpen && effectiveTab === tab}
+                                visible={active && bottomOpen && bottomTab === tab}
                                 emptyText={view.empty}
                                 onInput={tab === 'output' ? runner.sendInput : undefined}
                             />

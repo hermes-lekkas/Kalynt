@@ -5,8 +5,8 @@
  * Continue button when a run paused at its step limit, and the agent's plan.
  */
 import { useState } from 'react'
-import { ChevronRight, FileDiff, Play, Undo2 } from 'lucide-react'
-import type { AgentSession } from '../../../services/agent/session'
+import { ChevronRight, FileDiff, Play, Share2, Undo2 } from 'lucide-react'
+import type { AgentSession, RunCheckpoint } from '../../../services/agent/session'
 import { relativePath } from '../../../services/agent/tools/paths'
 import { Button, confirmAction } from '../../ui'
 import { PlanList } from './ToolBodies'
@@ -17,9 +17,11 @@ interface RunFooterProps {
     running: boolean
     onUndo: (runId: string) => void
     onContinue: () => void
+    onReview: (checkpoint: RunCheckpoint, tools: AgentSession['tools']) => void
+    onShare?: (checkpoint: RunCheckpoint, tools: AgentSession['tools']) => void
 }
 
-export function RunFooter({ session, folder, running, onUndo, onContinue }: RunFooterProps) {
+export function RunFooter({ session, folder, running, onUndo, onContinue, onReview, onShare }: RunFooterProps) {
     if (running) return null
     const last = session.checkpoints[session.checkpoints.length - 1]
     const files = last && !last.undone ? Object.keys(last.files) : []
@@ -27,7 +29,9 @@ export function RunFooter({ session, folder, running, onUndo, onContinue }: RunF
     const undo = async () => {
         const ok = await confirmAction({
             title: 'Undo the changes from the last run?',
-            message: `${files.length} file${files.length === 1 ? '' : 's'} will go back to how they were before the run. Edits you made to them since will be lost.`,
+            message: last?.entries
+                ? 'Kalynt will restore the files it can verify against the run and report any conflicts.'
+                : 'This older run has limited snapshot data. Review the files before restoring this checkpoint.',
             confirmLabel: 'Undo changes',
             danger: true
         })
@@ -42,8 +46,14 @@ export function RunFooter({ session, folder, running, onUndo, onContinue }: RunF
                     <header className="run-changes__head">
                         <FileDiff size={13} aria-hidden />
                         <span>{files.length} file{files.length === 1 ? '' : 's'} changed</span>
-                        <Button size="sm" variant="ghost" icon={<Undo2 size={13} />} onClick={undo}>Undo</Button>
                     </header>
+                    {last && (
+                        <div className="run-changes__actions">
+                            <Button size="sm" variant="primary" onClick={() => onReview(last, session.tools)}>Review changes</Button>
+                            {onShare && <Button size="sm" icon={<Share2 size={13} />} onClick={() => onShare(last, session.tools)}>Share with team</Button>}
+                            <Button size="sm" variant="ghost" icon={<Undo2 size={13} />} onClick={undo}>Undo run edits</Button>
+                        </div>
+                    )}
                     <ul className="run-changes__list">
                         {files.map(path => (
                             <li key={path}>

@@ -66,7 +66,134 @@ interface OutlinePanelProps {
     activePath: string | null
     buffers: OpenFilesApi
     visible: boolean
-    onOpenFile: (path: string, line?: number) => void
+    onOpenFile: (path: string, line?: number, column?: number) => void
+}
+
+interface BraceScanState {
+    inBlockComment: boolean
+    inTemplate: boolean
+    templateExprDepth: number
+}
+
+/**
+ * Counts net `{` / `}` depth change on a line while skipping single/double-quoted
+ * strings, template literals, regex literals (JS/TS), and `//` or `/* ... *\/` comments.
+ */
+function countBracesSkippingLiterals(line: string, state: BraceScanState, mode: 'ts' | 'rust'): number {
+    let delta = 0
+    let lastCodeChar = ''
+    for (let i = 0; i < line.length; i++) {
+        const ch = line[i]
+        const next = line[i + 1]
+
+        if (state.inBlockComment) {
+            if (ch === '*' && next === '/') {
+                state.inBlockComment = false
+                i++
+            }
+            continue
+        }
+
+        if (mode === 'ts' && state.inTemplate && state.templateExprDepth === 0) {
+            if (ch === '\\') { i++; continue }
+            if (ch === '`') { state.inTemplate = false; continue }
+            if (ch === '$' && next === '{') {
+                state.templateExprDepth = 1
+                i++
+            }
+            continue
+        }
+
+        if (ch === '/' && next === '/') break
+        if (ch === '/' && next === '*') {
+            state.inBlockComment = true
+            i++
+            continue
+        }
+
+        if (ch === '"') {
+            i++
+            while (i < line.length) {
+                if (line[i] === '\\') { i += 2; continue }
+                if (line[i] === '"') break
+                i++
+            }
+            lastCodeChar = '"'
+            continue
+        }
+
+        if (ch === '\'') {
+            if (mode === 'rust') {
+                // Distinguish Rust char literals ('{', '\n', 'a') from lifetimes ('a, 'static).
+                if (next === '\\' && line[i + 3] === '\'') {
+                    i += 3
+                    lastCodeChar = '\''
+                    continue
+                }
+                if (next && next !== '\'' && line[i + 2] === '\'') {
+                    i += 2
+                    lastCodeChar = '\''
+                    continue
+                }
+                continue
+            }
+            i++
+            while (i < line.length) {
+                if (line[i] === '\\') { i += 2; continue }
+                if (line[i] === '\'') break
+                i++
+            }
+            lastCodeChar = '\''
+            continue
+        }
+
+        if (mode === 'ts' && ch === '`') {
+            state.inTemplate = true
+            state.templateExprDepth = 0
+            continue
+        }
+
+        // JS/TS regex literal heuristic: `/` after start-of-line or operator/punctuation.
+        if (mode === 'ts' && ch === '/' && next !== '/' && next !== '*') {
+            if (!lastCodeChar || '(=,:[!&|?;{}+-*~^%<>'.includes(lastCodeChar)) {
+                let j = i + 1
+                let inClass = false
+                let closed = false
+                while (j < line.length) {
+                    const rc = line[j]
+                    if (rc === '\\') { j += 2; continue }
+                    if (rc === '[') { inClass = true; j++; continue }
+                    if (rc === ']') { inClass = false; j++; continue }
+                    if (rc === '/' && !inClass) { closed = true; break }
+                    j++
+                }
+                if (closed) {
+                    i = j
+                    lastCodeChar = '/'
+                    continue
+                }
+            }
+        }
+
+        if (ch === '{') {
+            if (mode === 'ts' && state.inTemplate && state.templateExprDepth > 0) {
+                state.templateExprDepth++
+            } else {
+                delta++
+            }
+            lastCodeChar = ch
+        } else if (ch === '}') {
+            if (mode === 'ts' && state.inTemplate && state.templateExprDepth > 0) {
+                state.templateExprDepth--
+            } else {
+                delta--
+            }
+            lastCodeChar = ch
+        } else if (!/\s/.test(ch)) {
+            lastCodeChar = ch
+        }
+    }
+    return delta
 }
 
 function extractMarkdownOutline(lines: string[]): OutlineSymbol[] {
@@ -183,52 +310,52 @@ function extractRustOutline(lines: string[]): OutlineSymbol[] {
     let currentImpl: OutlineSymbol | null = null
     let braceDepth = 0
     let implDepth = -1
+    const scanState: BraceScanState = { inBlockComment: false, inTemplate: false, templateExprDepth: 0 }
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i]
         const trimmed = line.trim()
         const col = line.search(/\S/) + 1
 
-        const implMatch = /^(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(.+?)\s*\{/.exec(trimmed)
-        if (implMatch) {
-            currentImpl = {
-                id: `rs:${i + 1}:impl:${implMatch[1]}`,
-                name: `impl ${implMatch[1].trim()}`,
-                kind: 'module',
-                line: i + 1,
-                column: Math.max(1, col),
-                children: []
-            }
-            roots.push(currentImpl)
-            implDepth = braceDepth
-        } else {
-            const symMatch = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(mod|struct|enum|trait|type|fn|macro_rules!)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(trimmed)
-            if (symMatch) {
-                const kw = symMatch[1]
-                const name = symMatch[2]
-                const kind: OutlineKind = kw === 'struct' ? 'struct'
-                    : kw === 'enum' ? 'enum'
-                        : kw === 'trait' ? 'interface'
-                            : kw === 'type' ? 'type'
-                                : kw === 'mod' ? 'module'
-                                    : currentImpl && braceDepth > implDepth ? 'method' : 'function'
-                const node: OutlineSymbol = {
-                    id: `rs:${i + 1}:${name}`,
-                    name,
-                    kind,
+        if (!scanState.inBlockComment && trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
+            const implMatch = /^(?:unsafe\s+)?impl(?:<[^>]*>)?\s+(.+?)\s*\{/.exec(trimmed)
+            if (implMatch) {
+                currentImpl = {
+                    id: `rs:${i + 1}:impl:${implMatch[1]}`,
+                    name: `impl ${implMatch[1].trim()}`,
+                    kind: 'module',
                     line: i + 1,
                     column: Math.max(1, col),
                     children: []
                 }
-                if (currentImpl && braceDepth > implDepth) currentImpl.children.push(node)
-                else roots.push(node)
+                roots.push(currentImpl)
+                implDepth = braceDepth
+            } else {
+                const symMatch = /^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:unsafe\s+)?(mod|struct|enum|trait|type|fn|macro_rules!)\s+([A-Za-z_][A-Za-z0-9_]*)/.exec(trimmed)
+                if (symMatch) {
+                    const kw = symMatch[1]
+                    const name = symMatch[2]
+                    const kind: OutlineKind = kw === 'struct' ? 'struct'
+                        : kw === 'enum' ? 'enum'
+                            : kw === 'trait' ? 'interface'
+                                : kw === 'type' ? 'type'
+                                    : kw === 'mod' ? 'module'
+                                        : currentImpl && braceDepth > implDepth ? 'method' : 'function'
+                    const node: OutlineSymbol = {
+                        id: `rs:${i + 1}:${name}`,
+                        name,
+                        kind,
+                        line: i + 1,
+                        column: Math.max(1, col),
+                        children: []
+                    }
+                    if (currentImpl && braceDepth > implDepth) currentImpl.children.push(node)
+                    else roots.push(node)
+                }
             }
         }
 
-        for (let c = 0; c < line.length; c++) {
-            if (line[c] === '{') braceDepth++
-            else if (line[c] === '}') braceDepth = Math.max(0, braceDepth - 1)
-        }
+        braceDepth = Math.max(0, braceDepth + countBracesSkippingLiterals(line, scanState, 'rust'))
         if (currentImpl && braceDepth <= implDepth) {
             currentImpl = null
             implDepth = -1
@@ -294,116 +421,107 @@ function extractTsJsOutline(lines: string[]): OutlineSymbol[] {
     let currentClass: OutlineSymbol | null = null
     let braceDepth = 0
     let classDepth = -1
-    let inBlockComment = false
+    const scanState: BraceScanState = { inBlockComment: false, inTemplate: false, templateExprDepth: 0 }
 
     const CONTROL_KEYWORDS = new Set(['if', 'for', 'while', 'switch', 'catch', 'return', 'new', 'typeof', 'await', 'else', 'do'])
 
     for (let i = 0; i < lines.length; i++) {
         const line = lines[i]
         const trimmed = line.trim()
-        if (inBlockComment) {
-            if (trimmed.includes('*/')) inBlockComment = false
-            continue
-        }
-        if (trimmed.startsWith('/*')) {
-            if (!trimmed.includes('*/')) inBlockComment = true
-            continue
-        }
-        if (!trimmed || trimmed.startsWith('//')) continue
+        const wasInCommentOrTemplate = scanState.inBlockComment || scanState.inTemplate
 
-        const col = Math.max(1, line.search(/\S/) + 1)
+        if (!wasInCommentOrTemplate && trimmed && !trimmed.startsWith('//') && !trimmed.startsWith('/*')) {
+            const col = Math.max(1, line.search(/\S/) + 1)
 
-        // Class declaration
-        const classMatch = /^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed)
-        if (classMatch) {
-            const node: OutlineSymbol = {
-                id: `ts:${i + 1}:class:${classMatch[1]}`,
-                name: classMatch[1],
-                kind: 'class',
-                line: i + 1,
-                column: col,
-                children: []
-            }
-            roots.push(node)
-            currentClass = node
-            classDepth = braceDepth
-        } else {
-            // Interface / Type / Enum / Namespace
-            const typeMatch = /^(?:export\s+)?(?:declare\s+)?(interface|type|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed)
-            if (typeMatch) {
-                const kw = typeMatch[1]
-                const kind: OutlineKind = kw === 'interface' ? 'interface'
-                    : kw === 'enum' ? 'enum'
-                        : kw === 'namespace' ? 'module' : 'type'
-                roots.push({
-                    id: `ts:${i + 1}:${kw}:${typeMatch[2]}`,
-                    name: typeMatch[2],
-                    kind,
+            // Class declaration
+            const classMatch = /^(?:export\s+(?:default\s+)?)?(?:abstract\s+)?class\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed)
+            if (classMatch) {
+                const node: OutlineSymbol = {
+                    id: `ts:${i + 1}:class:${classMatch[1]}`,
+                    name: classMatch[1],
+                    kind: 'class',
                     line: i + 1,
                     column: col,
                     children: []
-                })
+                }
+                roots.push(node)
+                currentClass = node
+                classDepth = braceDepth
             } else {
-                // Function declaration
-                const fnMatch = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<|\()/.exec(trimmed)
-                if (fnMatch) {
-                    const node: OutlineSymbol = {
-                        id: `ts:${i + 1}:fn:${fnMatch[1]}`,
-                        name: fnMatch[1],
-                        kind: 'function',
+                // Interface / Type / Enum / Namespace
+                const typeMatch = /^(?:export\s+)?(?:declare\s+)?(interface|type|enum|namespace)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed)
+                if (typeMatch) {
+                    const kw = typeMatch[1]
+                    const kind: OutlineKind = kw === 'interface' ? 'interface'
+                        : kw === 'enum' ? 'enum'
+                            : kw === 'namespace' ? 'module' : 'type'
+                    roots.push({
+                        id: `ts:${i + 1}:${kw}:${typeMatch[2]}`,
+                        name: typeMatch[2],
+                        kind,
                         line: i + 1,
                         column: col,
                         children: []
-                    }
-                    if (currentClass && braceDepth > classDepth) currentClass.children.push(node)
-                    else roots.push(node)
-                } else if (currentClass && braceDepth === classDepth + 1) {
-                    // Class method / getter / setter / constructor
-                    const methodMatch = /^(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$#][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\{/.exec(trimmed)
-                    if (methodMatch && !CONTROL_KEYWORDS.has(methodMatch[1])) {
-                        currentClass.children.push({
-                            id: `ts:${i + 1}:m:${methodMatch[1]}`,
-                            name: methodMatch[1],
-                            kind: 'method',
+                    })
+                } else {
+                    // Function declaration
+                    const fnMatch = /^(?:export\s+(?:default\s+)?)?(?:async\s+)?function\s*\*?\s*([A-Za-z_$][A-Za-z0-9_$]*)\s*(?:<|\()/.exec(trimmed)
+                    if (fnMatch) {
+                        const node: OutlineSymbol = {
+                            id: `ts:${i + 1}:fn:${fnMatch[1]}`,
+                            name: fnMatch[1],
+                            kind: 'function',
                             line: i + 1,
                             column: col,
                             children: []
-                        })
-                    }
-                } else if (braceDepth === 0) {
-                    // Top-level const/let/var arrow function, React component, or exported binding
-                    const arrowMatch = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*|forwardRef|memo|create\b|createContext\b)/.exec(trimmed)
-                    if (arrowMatch) {
-                        const isFunc = trimmed.includes('=>') || /=\s*(?:async\s*)?function\b/.test(trimmed) || /=\s*(?:React\.)?(?:forwardRef|memo)\b/.test(trimmed)
-                        roots.push({
-                            id: `ts:${i + 1}:var:${arrowMatch[1]}`,
-                            name: arrowMatch[1],
-                            kind: isFunc ? 'function' : 'variable',
-                            line: i + 1,
-                            column: col,
-                            children: []
-                        })
-                    } else {
-                        const exportConstMatch = /^export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed)
-                        if (exportConstMatch) {
-                            roots.push({
-                                id: `ts:${i + 1}:exp:${exportConstMatch[1]}`,
-                                name: exportConstMatch[1],
-                                kind: 'variable',
+                        }
+                        if (currentClass && braceDepth > classDepth) currentClass.children.push(node)
+                        else roots.push(node)
+                    } else if (currentClass && braceDepth === classDepth + 1) {
+                        // Class method / getter / setter / constructor
+                        const methodMatch = /^(?:(?:public|private|protected|static|readonly|override|async|get|set)\s+)*([A-Za-z_$#][A-Za-z0-9_$]*)\s*(?:<[^>]*>)?\s*\([^)]*\)\s*(?::[^{;]+)?\{/.exec(trimmed)
+                        if (methodMatch && !CONTROL_KEYWORDS.has(methodMatch[1])) {
+                            currentClass.children.push({
+                                id: `ts:${i + 1}:m:${methodMatch[1]}`,
+                                name: methodMatch[1],
+                                kind: 'method',
                                 line: i + 1,
                                 column: col,
                                 children: []
                             })
+                        }
+                    } else if (braceDepth === 0) {
+                        // Top-level const/let/var arrow function, React component, or exported binding
+                        const arrowMatch = /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*(?::[^=]+)?=\s*(?:async\s*)?(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*|forwardRef|memo|create\b|createContext\b)/.exec(trimmed)
+                        if (arrowMatch) {
+                            const isFunc = trimmed.includes('=>') || /=\s*(?:async\s*)?function\b/.test(trimmed) || /=\s*(?:React\.)?(?:forwardRef|memo)\b/.test(trimmed)
+                            roots.push({
+                                id: `ts:${i + 1}:var:${arrowMatch[1]}`,
+                                name: arrowMatch[1],
+                                kind: isFunc ? 'function' : 'variable',
+                                line: i + 1,
+                                column: col,
+                                children: []
+                            })
+                        } else {
+                            const exportConstMatch = /^export\s+(?:const|let|var)\s+([A-Za-z_$][A-Za-z0-9_$]*)/.exec(trimmed)
+                            if (exportConstMatch) {
+                                roots.push({
+                                    id: `ts:${i + 1}:exp:${exportConstMatch[1]}`,
+                                    name: exportConstMatch[1],
+                                    kind: 'variable',
+                                    line: i + 1,
+                                    column: col,
+                                    children: []
+                                })
+                            }
                         }
                     }
                 }
             }
         }
 
-        for (let c = 0; c < line.length; c++) {
-            if (line[c] === '{') braceDepth++
-            else if (line[c] === '}') braceDepth = Math.max(0, braceDepth - 1)
-        }
+        braceDepth = Math.max(0, braceDepth + countBracesSkippingLiterals(line, scanState, 'ts'))
         if (currentClass && braceDepth <= classDepth) {
             currentClass = null
             classDepth = -1
@@ -531,6 +649,10 @@ export function OutlinePanel({ activePath, buffers, visible, onOpenFile }: Outli
     )
 
     useEffect(() => {
+        setCollapsed(new Set())
+    }, [activePath])
+
+    useEffect(() => {
         if (!visible) return
         if (!activeFile) {
             setSymbols([])
@@ -573,12 +695,7 @@ export function OutlinePanel({ activePath, buffers, visible, onOpenFile }: Outli
 
     const jumpTo = (sym: OutlineSymbol) => {
         if (!activePath) return
-        onOpenFile(activePath, sym.line)
-        window.dispatchEvent(
-            new CustomEvent('kalynt-open-file', {
-                detail: { path: activePath, line: sym.line, column: sym.column }
-            })
-        )
+        onOpenFile(activePath, sym.line, sym.column)
     }
 
     const renderNodes = (nodes: OutlineSymbol[], depth: number) => (

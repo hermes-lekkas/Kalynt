@@ -4,7 +4,7 @@
 import { useMemo } from 'react'
 import { Users } from 'lucide-react'
 import { useYDoc, useAwareness } from '../../hooks/useYjs'
-import { useUiStore } from '../../stores/uiStore'
+import { useLayoutStore } from '../../stores/layoutStore'
 import { Avatar } from '../ui'
 
 interface PeerState {
@@ -17,7 +17,8 @@ const MAX_FACES = 3
 export function PeersIndicator({ spaceId }: { spaceId: string }) {
     const { provider } = useYDoc(spaceId)
     const { users, localClientId } = useAwareness(provider)
-    const openCollaboration = useUiStore(s => s.openCollaboration)
+    const setMainView = useLayoutStore(s => s.setMainView)
+    const showRightTab = useLayoutStore(s => s.showRightTab)
 
     const peers = useMemo(() => {
         const seen = new Map<string, string>()
@@ -30,21 +31,21 @@ export function PeersIndicator({ spaceId }: { spaceId: string }) {
     }, [users, localClientId])
 
     const label = peers.length === 0
-        ? 'No one else is connected. Invite people'
+        ? 'Team · Only you'
         : `${peers.length} ${peers.length === 1 ? 'person' : 'people'} connected: ${peers.map(p => p.name).join(', ')}`
 
     return (
         <button
             type="button"
             className="peers-indicator"
-            onClick={() => openCollaboration(peers.length === 0 ? 'invite' : 'members')}
+            onClick={() => { setMainView('code'); showRightTab('team') }}
             title={label}
-            aria-label={label}
+            aria-label={`Open Team · ${peers.length} connected`}
         >
             {peers.length === 0 ? (
                 <>
                     <Users size={15} aria-hidden />
-                    <span className="peers-indicator__text">Invite</span>
+                    <span className="peers-indicator__text">Team</span>
                 </>
             ) : (
                 <>

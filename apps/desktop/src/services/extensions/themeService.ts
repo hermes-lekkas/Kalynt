@@ -7,6 +7,7 @@
 import { useAppStore, type ExtensionThemeSelection, type ResolvedTheme } from '../../stores/appStore'
 import { useNotificationStore } from '../../stores/notificationStore'
 import { extensionService } from './extensionService'
+import { appearance } from '../../styles/appearance'
 
 export interface MonacoTokenRule {
     token: string
@@ -56,7 +57,7 @@ export interface LoadedExtensionTheme {
     tokenColors: ThemeTokenColorRule[]
 }
 
-const VALID_COLOR = /^(?:#[0-9a-fA-F]{3,8}|(?:rgb|rgba|hsl|hsla)\([^;{}]+\))$/
+const VALID_COLOR = /^(?:#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})|(?:rgba?|hsla?)\(\s*[0-9.%\s,/-]+\))$/
 
 const APPLIED_CSS_VARS = [
     '--bg',
@@ -83,91 +84,68 @@ const APPLIED_CSS_VARS = [
     '--diff-remove'
 ] as const
 
-/** Built-in Kalynt Monaco themes (kept in sync with monacoSetup.ts for clean restoration). */
-export const BUILTIN_MONACO_THEMES: Record<ResolvedTheme, MonacoThemeData> = {
-    dark: {
-        base: 'vs-dark',
+function builtinEditorTheme(theme: ResolvedTheme): MonacoThemeData {
+    const palette = appearance[theme]
+    const paper = theme === 'light'
+    const keyword = paper ? '614885' : 'CEAFe9'
+    const type = paper ? '256153' : '9AD1BF'
+    return {
+        base: paper ? 'vs' : 'vs-dark',
         inherit: true,
         rules: [
-            { token: 'comment', foreground: '8A8699', fontStyle: 'italic' },
-            { token: 'keyword', foreground: 'B69CFF' },
-            { token: 'keyword.control', foreground: 'B69CFF' },
-            { token: 'storage', foreground: 'B69CFF' },
-            { token: 'string', foreground: '8FD3A8' },
-            { token: 'number', foreground: 'F0B47C' },
-            { token: 'regexp', foreground: 'F0B47C' },
-            { token: 'type', foreground: '6FC3DF' },
-            { token: 'type.identifier', foreground: '6FC3DF' },
-            { token: 'tag', foreground: 'E57FB5' },
-            { token: 'attribute.name', foreground: 'E8C27A' },
-            { token: 'delimiter', foreground: 'B0ADBD' }
+            { token: 'comment', foreground: palette.muted.slice(1), fontStyle: 'italic' },
+            { token: 'keyword', foreground: keyword },
+            { token: 'keyword.control', foreground: keyword },
+            { token: 'storage', foreground: keyword },
+            { token: 'string', foreground: paper ? '376133' : 'A8D39E' },
+            { token: 'number', foreground: paper ? '8D5028' : 'E6B180' },
+            { token: 'regexp', foreground: paper ? '8D5028' : 'E6B180' },
+            { token: 'type', foreground: type },
+            { token: 'type.identifier', foreground: type },
+            { token: 'tag', foreground: paper ? '943765' : 'E59DBF' },
+            { token: 'attribute.name', foreground: paper ? '81581C' : 'E5BD7E' }
         ],
         colors: {
-            'editor.background': '#15141A',
-            'editor.foreground': '#E4E2EB',
-            'editor.lineHighlightBackground': '#1C1B23',
+            'editor.background': palette.canvas,
+            'editor.foreground': palette.text,
+            'editor.lineHighlightBackground': palette.chrome,
             'editor.lineHighlightBorder': '#00000000',
-            'editor.selectionBackground': '#8B6CFF40',
-            'editor.inactiveSelectionBackground': '#8B6CFF24',
-            'editor.findMatchBackground': '#E9B44C55',
-            'editor.findMatchHighlightBackground': '#E9B44C26',
-            'editorCursor.foreground': '#A48DFF',
-            'editorLineNumber.foreground': '#7c7890',
-            'editorLineNumber.activeForeground': '#D6D3E3',
-            'editorIndentGuide.background1': '#24232B',
-            'editorIndentGuide.activeBackground1': '#3B3946',
-            'editorGutter.background': '#15141A',
-            'editorWidget.background': '#222129',
-            'editorWidget.border': '#3B3946',
-            'editorSuggestWidget.background': '#222129',
-            'editorSuggestWidget.border': '#3B3946',
-            'editorSuggestWidget.selectedBackground': '#312F3B',
-            'editorHoverWidget.background': '#222129',
-            'editorHoverWidget.border': '#3B3946',
-            'editorStickyScroll.background': '#18171E',
-            'editorStickyScrollHover.background': '#222129',
-            'minimap.background': '#15141A',
-            'scrollbarSlider.background': '#3B394666',
-            'scrollbarSlider.hoverBackground': '#5E5B6B88',
-            'scrollbarSlider.activeBackground': '#5E5B6BAA',
+            'editor.selectionBackground': palette.selection,
+            'editor.inactiveSelectionBackground': palette.selection + '80',
+            'editor.findMatchBackground': paper ? '#F1D98B' : '#785D2B',
+            'editor.findMatchHighlightBackground': paper ? '#F1D98B70' : '#785D2B80',
+            'editorCursor.foreground': palette.focus,
+            'editorLineNumber.foreground': palette.muted,
+            'editorLineNumber.activeForeground': palette.text,
+            'editorIndentGuide.background1': palette.line,
+            'editorIndentGuide.activeBackground1': palette.edge,
+            'editorGutter.background': palette.canvas,
+            'editorWidget.background': palette.raised,
+            'editorWidget.border': palette.line,
+            'editorSuggestWidget.background': palette.raised,
+            'editorSuggestWidget.border': palette.line,
+            'editorSuggestWidget.selectedBackground': palette.selection,
+            'editorHoverWidget.background': palette.raised,
+            'editorHoverWidget.border': palette.line,
+            'editorStickyScroll.background': palette.chrome,
+            'editorStickyScrollHover.background': palette.raised,
+            'minimap.background': palette.canvas,
+            'scrollbarSlider.background': palette.edge + '55',
+            'scrollbarSlider.hoverBackground': palette.edge + '88',
+            'scrollbarSlider.activeBackground': palette.edge + 'AA',
             'editorOverviewRuler.border': '#00000000',
-            'focusBorder': '#A48DFF'
-        }
-    },
-    light: {
-        base: 'vs',
-        inherit: true,
-        rules: [
-            { token: 'comment', foreground: '6B6880', fontStyle: 'italic' },
-            { token: 'keyword', foreground: '5B3DD9' },
-            { token: 'keyword.control', foreground: '5B3DD9' },
-            { token: 'storage', foreground: '5B3DD9' },
-            { token: 'string', foreground: '1F7A4D' },
-            { token: 'number', foreground: 'A3570F' },
-            { token: 'type', foreground: '1A6F96' },
-            { token: 'type.identifier', foreground: '1A6F96' },
-            { token: 'tag', foreground: 'B02A6E' },
-            { token: 'attribute.name', foreground: '8A5A00' }
-        ],
-        colors: {
-            'editor.background': '#FFFFFF',
-            'editor.foreground': '#1C1B23',
-            'editor.lineHighlightBackground': '#F6F5F9',
-            'editor.lineHighlightBorder': '#00000000',
-            'editor.selectionBackground': '#6A4BE833',
-            'editorCursor.foreground': '#5B3DD9',
-            'editorLineNumber.foreground': '#6e6a82',
-            'editorLineNumber.activeForeground': '#2F2C3D',
-            'editorIndentGuide.background1': '#EEEDF3',
-            'editorIndentGuide.activeBackground1': '#CBC8D6',
-            'editorWidget.background': '#FFFFFF',
-            'editorWidget.border': '#CBC8D6',
-            'editorSuggestWidget.selectedBackground': '#E5E3EE',
-            'editorStickyScroll.background': '#FBFAFD',
-            'minimap.background': '#FFFFFF',
-            'focusBorder': '#6A4BE8'
+            'diffEditor.insertedLineBackground': paper ? '#DCE9D1' : '#2C3E2A',
+            'diffEditor.removedLineBackground': paper ? '#F3DFDE' : '#452D30',
+            'focusBorder': palette.focus
         }
     }
+}
+
+export const BUILTIN_MONACO_THEMES: Record<ResolvedTheme, MonacoThemeData> = {
+    light: builtinEditorTheme('light'),
+    dark: builtinEditorTheme('dark'),
+    black: builtinEditorTheme('black'),
+    amoled: builtinEditorTheme('amoled')
 }
 
 export function uiThemeBase(uiTheme?: string): ResolvedTheme {
@@ -311,6 +289,8 @@ export function mapThemeToMonacoData(theme: LoadedExtensionTheme): MonacoThemeDa
 let monacoApplier: MonacoThemeApplier | null = null
 let activeLoadedTheme: LoadedExtensionTheme | null = null
 let watchersAttached = false
+let syncingTheme = false
+let queuedSyncRescan: boolean | null = null
 
 export function registerMonacoThemeApplier(applier: MonacoThemeApplier): void {
     monacoApplier = applier
@@ -348,6 +328,8 @@ async function applyMonacoExtensionTheme(theme: LoadedExtensionTheme): Promise<v
 }
 
 export async function restoreBuiltinTheme(resolvedBase: ResolvedTheme): Promise<void> {
+    const { extensionTheme, resolvedTheme } = useAppStore.getState()
+    if (extensionTheme || resolvedTheme !== resolvedBase) return
     activeLoadedTheme = null
     clearDomThemeOverrides()
     if (typeof document !== 'undefined') {
@@ -381,31 +363,49 @@ export async function selectExtensionTheme(entry: ContributedThemeEntry | Extens
  * Verifies the persisted contributed theme on startup or whenever installed/enabled
  * extensions change. Falls back cleanly to built-in Dark/Light if removed or disabled.
  */
-export async function syncActiveExtensionTheme(): Promise<void> {
-    const state = useAppStore.getState()
-    const active = state.extensionTheme
-    if (!active) {
-        await restoreBuiltinTheme(state.resolvedTheme)
+export async function syncActiveExtensionTheme(options: { rescan?: boolean } = {}): Promise<void> {
+    const shouldRescan = options.rescan !== false
+    if (syncingTheme) {
+        queuedSyncRescan = (queuedSyncRescan ?? false) || shouldRescan
         return
     }
+    syncingTheme = true
+    try {
+        const state = useAppStore.getState()
+        const active = state.extensionTheme
+        if (!active) {
+            await restoreBuiltinTheme(state.resolvedTheme)
+            return
+        }
 
-    // Ensure extensions are scanned at least once before checking availability
-    await extensionService.scanExtensions()
-    const loaded = await extensionService.loadTheme(active.extensionId, active.id)
-    if (loaded) {
-        applyDomThemeOverrides(loaded)
-        await applyMonacoExtensionTheme(loaded)
-        return
+        // Ensure extensions are scanned at least once before checking availability,
+        // but skip rescanning when already triggered by an installed-list update.
+        if (shouldRescan) {
+            await extensionService.scanExtensions()
+        }
+        const loaded = await extensionService.loadTheme(active.extensionId, active.id)
+        if (useAppStore.getState().extensionTheme !== active) return
+        if (loaded) {
+            applyDomThemeOverrides(loaded)
+            await applyMonacoExtensionTheme(loaded)
+            return
+        }
+
+        // Active theme extension was uninstalled or disabled: fall back cleanly to built-in Dark/Light
+        useAppStore.getState().setExtensionTheme(null)
+        await restoreBuiltinTheme(useAppStore.getState().resolvedTheme)
+        useNotificationStore.getState().addNotification(
+            `Theme "${active.label}" is no longer available. Restored your built-in appearance.`,
+            'info'
+        )
+    } finally {
+        syncingTheme = false
+        if (queuedSyncRescan !== null) {
+            const nextRescan = queuedSyncRescan
+            queuedSyncRescan = null
+            void syncActiveExtensionTheme({ rescan: nextRescan })
+        }
     }
-
-    // Active theme extension was uninstalled or disabled: fall back cleanly to built-in Dark/Light
-    const fallbackBase = uiThemeBase(active.uiTheme)
-    useAppStore.getState().setTheme(fallbackBase)
-    await restoreBuiltinTheme(fallbackBase)
-    useNotificationStore.getState().addNotification(
-        `Theme "${active.label}" is no longer available. Switched back to ${fallbackBase === 'light' ? 'Light' : 'Dark'} theme.`,
-        'info'
-    )
 }
 
 /** Attaches extension lifecycle watchers once so theme removal triggers automatic fallback. */
@@ -413,12 +413,12 @@ export function ensureExtensionThemeWatchers(): void {
     if (watchersAttached) return
     watchersAttached = true
     extensionService.onContributionsChanged(() => {
-        void syncActiveExtensionTheme()
+        void syncActiveExtensionTheme({ rescan: false })
     })
     extensionService.onInstalledChange(() => {
-        void syncActiveExtensionTheme()
+        void syncActiveExtensionTheme({ rescan: false })
     })
     extensionService.onDeactivated(() => {
-        void syncActiveExtensionTheme()
+        void syncActiveExtensionTheme({ rescan: false })
     })
 }

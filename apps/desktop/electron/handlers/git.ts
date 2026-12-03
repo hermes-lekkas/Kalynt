@@ -8,14 +8,21 @@
  */
 import path from 'node:path'
 import fs from 'node:fs'
-import { simpleGit, type SimpleGit } from 'simple-git'
-import { isGuardedEnvKey } from '@simple-git/argv-parser'
+import { spawn } from 'node:child_process'
+import simpleGit, { type SimpleGit } from 'simple-git'
 import { readSecret } from './safeStorage'
 import { validatePath } from '../utils/pathValidator'
+
+const GUARDED_GIT_ENV_PATTERN = /^(GIT_CONFIG_|GIT_SSH|GIT_ASKPASS|GIT_EXEC_PATH|GIT_TEMPLATE_DIR|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_SEQUENCE_EDITOR|GIT_EDITOR|SSH_ASKPASS|LD_PRELOAD|DYLD_)/i
+function isGuardedEnvKey(key: string): boolean {
+    return GUARDED_GIT_ENV_PATTERN.test(key)
+}
 
 const TOKEN_KEY = 'github-update-token'
 const GITHUB_HEADER_KEY = 'http.https://github.com/.extraheader'
 const MAX_DIFF_BYTES = 5 * 1024 * 1024
+const GIT_NETWORK_TIMEOUT_MS = 60_000
+const GIT_DIFF_TIMEOUT_MS = 60_000
 
 type Result = { success: boolean; error?: string; [key: string]: unknown }
 
@@ -24,6 +31,92 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 
 function isSafeRefName(value: unknown): value is string {
     return typeof value === 'string' && value.length > 0 && value.trim() === value && !value.startsWith('-') && !/[\s\0]/.test(value)
+}
+
+/**
+ * Strict validator for local branch names (disallows refspec operators `:`/`+`
+ * and invalid git check-ref-format sequences).
+ */
+function isSafeBranchName(value: unknown): value is string {
+    if (!isSafeRefName(value)) return false
+    for (let i = 0; i < value.length; i++) {
+        const code = value.charCodeAt(i)
+        if (code <= 0x1f || code === 0x7f) return false
+    }
+    if (/[:+~^?*[\]\\]/.test(value)) return false
+    if (value.includes('..') || value.includes('@{') || value.includes('//')) return false
+    if (value.startsWith('/') || value.endsWith('/') || value.startsWith('.') || value.endsWith('.')) return false
+    if (value === '@' || value.endsWith('.lock')) return false
+    const segments = value.split('/')
+    for (const seg of segments) {
+        if (!seg || seg.startsWith('.') || seg.endsWith('.lock')) return false
+    }
+    return true
+}
+
+function normalizePosixPath(filePath: string): string {
+    return filePath.replace(/\\/g, '/')
+}
+
+/**
+ * Streams `git <args>` stdout with a hard byte cap, killing the child process
+ * immediately if output exceeds `maxBytes` so large diffs cannot exhaust heap.
+ */
+function runGitDiffBounded(repoPath: string, args: string[], maxBytes = MAX_DIFF_BYTES): Promise<Result> {
+    return new Promise(resolve => {
+        const child = spawn('git', args, {
+            cwd: repoPath,
+            stdio: ['ignore', 'pipe', 'pipe'],
+            env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+        })
+        const chunks: Buffer[] = []
+        let totalBytes = 0
+        let stderr = ''
+        let settled = false
+
+        const finish = (res: Result) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            resolve(res)
+        }
+
+        const timer = setTimeout(() => {
+            try { child.kill('SIGKILL') } catch { /* ignore */ }
+            finish({ success: false, error: 'Git diff timed out' })
+        }, GIT_DIFF_TIMEOUT_MS)
+        timer.unref?.()
+
+        child.stdout.on('data', (chunk: Buffer) => {
+            if (settled) return
+            totalBytes += chunk.length
+            if (totalBytes > maxBytes) {
+                try { child.kill('SIGKILL') } catch { /* ignore */ }
+                finish({ success: false, error: 'Diff too large to display' })
+                return
+            }
+            chunks.push(chunk)
+        })
+
+        child.stderr.on('data', (chunk: Buffer) => {
+            if (stderr.length < 4096) {
+                stderr += chunk.toString('utf8')
+            }
+        })
+
+        child.on('error', err => {
+            finish({ success: false, error: errorText(err) })
+        })
+
+        child.on('close', code => {
+            if (settled) return
+            if (code !== 0) {
+                finish({ success: false, error: stderr.trim() || `git exited with code ${code ?? 'unknown'}` })
+                return
+            }
+            finish({ success: true, diff: Buffer.concat(chunks).toString('utf8') })
+        })
+    })
 }
 
 function stripRemotePrefix(ref: string): string {
@@ -212,11 +305,40 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
             auth.GIT_CONFIG_KEY_0 = GITHUB_HEADER_KEY
             auth.GIT_CONFIG_VALUE_0 = `AUTHORIZATION: basic ${basic}`
         }
-        return simpleGit({ baseDir, allowEnvironment: Object.keys(auth) }).env({ ...inheritedEnv, ...auth })
+        return simpleGit({
+            baseDir,
+            timeout: { block: GIT_NETWORK_TIMEOUT_MS },
+            ...({ allowEnvironment: Object.keys(auth) } as Record<string, unknown>)
+        }).env({ ...inheritedEnv, ...auth })
     }
 
     const gitFor = (repoPath: string, withAuth = false): SimpleGit =>
         withAuth ? authenticatedGit(repoPath) : simpleGit({ baseDir: repoPath })
+
+    /**
+     * Resolves the owning Git repository root for a validated directory inside
+     * the workspace, supporting both root repos and nested child folders
+     * via `git rev-parse --show-toplevel`.
+     */
+    const resolveRepoRoot = async (validatedDir: string): Promise<string | null> => {
+        if (fs.existsSync(path.join(validatedDir, '.git'))) {
+            return validatedDir
+        }
+        try {
+            const top = (await simpleGit({ baseDir: validatedDir }).revparse(['--show-toplevel'])).trim()
+            if (!top) return null
+            const resolvedTop = path.resolve(top)
+            if (!fs.existsSync(path.join(resolvedTop, '.git'))) return null
+            // Verify the validated directory actually resides inside the reported toplevel.
+            const realTop = fs.realpathSync(resolvedTop)
+            const realDir = fs.realpathSync(validatedDir)
+            const rel = path.relative(realTop, realDir)
+            if (rel.startsWith('..') || path.isAbsolute(rel)) return null
+            return resolvedTop
+        } catch {
+            return null
+        }
+    }
 
     // Earlier versions stored the token in .git/config; take it out again.
     const removeStoredToken = async (repoPath: string) => {
@@ -230,7 +352,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
         }
     }
 
-    /** Runs `fn` for a repo inside the workspace, turning failures into { success: false }. */
+    /** Runs `fn` for a repo owning the validated workspace path, turning failures into { success: false }. */
     const withRepo = (
         channel: string,
         fn: (repoPath: string, args: any) => Promise<Result>,
@@ -243,16 +365,22 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
                 if (!workspace || typeof rawRepoPath !== 'string' || !rawRepoPath) {
                     return { success: false, error: 'Invalid repo path' }
                 }
-                let repoPath: string
+                let validatedPath: string
                 try {
-                    repoPath = validatePath(workspace, rawRepoPath)
+                    validatedPath = validatePath(workspace, rawRepoPath)
                 } catch {
                     return { success: false, error: 'Invalid repo path' }
                 }
-                const hasRepo = fs.existsSync(path.join(repoPath, '.git'))
-                if (needsRepo && !hasRepo) return { success: false, error: 'Not a git repository' }
-                if (hasRepo) await removeStoredToken(repoPath)
-                return await fn(repoPath, arg)
+                if (needsRepo) {
+                    const repoRoot = await resolveRepoRoot(validatedPath)
+                    if (!repoRoot) return { success: false, error: 'Not a git repository' }
+                    await removeStoredToken(repoRoot)
+                    return await fn(repoRoot, arg)
+                }
+                if (fs.existsSync(path.join(validatedPath, '.git'))) {
+                    await removeStoredToken(validatedPath)
+                }
+                return await fn(validatedPath, arg)
             } catch (error) {
                 return { success: false, error: errorText(error) }
             }
@@ -262,7 +390,11 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
     const hasHead = (repoPath: string) =>
         gitFor(repoPath).raw(['rev-parse', '--verify', '--quiet', 'HEAD']).then(out => out.trim().length > 0, () => false)
 
-    withRepo('git:status', async repo => ({ success: true, status: plain(await gitFor(repo).status()) }))
+    withRepo('git:status', async repo => ({
+        success: true,
+        status: plain(await gitFor(repo).status()),
+        repoRoot: repo
+    }))
 
     withRepo('git:log', async (repo, options: { maxCount?: number }) => {
         // A repository without commits has no log yet.
@@ -273,7 +405,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
     })
 
     withRepo('git:diff', async (repo, options: { file?: string; staged?: boolean }) => {
-        const args: string[] = []
+        const args: string[] = ['diff']
         if (options?.staged) args.push('--cached')
         if (options?.file) {
             if (typeof options.file !== 'string' || options.file.includes('\0')) {
@@ -281,9 +413,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
             }
             args.push('--', options.file)
         }
-        const diff = await gitFor(repo).diff(args)
-        if (diff.length > MAX_DIFF_BYTES) return { success: false, error: 'Diff too large to display' }
-        return { success: true, diff }
+        return await runGitDiffBounded(repo, args)
     })
 
     withRepo('git:add', async (repo, options: { files: string[] }) => {
@@ -338,12 +468,12 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
         const requestedRemote = typeof options === 'object' ? options.remote : undefined
         const requestedBranch = typeof options === 'object' ? options.branch : undefined
         const remoteName = requestedRemote
-            ? (isSafeRefName(requestedRemote) ? requestedRemote : '')
+            ? (isSafeBranchName(requestedRemote) ? requestedRemote : '')
             : (remotes.find(r => r.name === 'origin') ?? remotes[0])?.name ?? ''
         const branchName = requestedBranch ?? status.current ?? ''
         if (!remoteName) return { success: false, error: 'This repository has no remote to publish to' }
-        if (!isSafeRefName(branchName)) return { success: false, error: 'Check out a valid branch before publishing' }
-        await git.push(['--set-upstream', remoteName, branchName])
+        if (!isSafeBranchName(branchName)) return { success: false, error: 'Check out a valid branch before publishing' }
+        await git.push(['--set-upstream', remoteName, `refs/heads/${branchName}`])
         return { success: true, remote: remoteName, branch: branchName }
     })
 
@@ -353,28 +483,48 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
         return { success: true }
     })
 
-    withRepo('git:init', async repo => {
+    withRepo('git:init', async (repo, options?: string | { repoPath: string; force?: boolean }) => {
+        const force = typeof options === 'object' && Boolean(options?.force)
         if (fs.existsSync(path.join(repo, '.git'))) return { success: false, error: 'Already a git repository' }
+        if (!force && (await resolveRepoRoot(repo))) {
+            return { success: false, error: 'Already inside a git repository' }
+        }
         await gitFor(repo).init()
         return { success: true }
     }, { needsRepo: false })
 
-    // Tracked files go back to their committed version; untracked ones are removed.
+    // Tracked files go back to their committed version; staged new files are unstaged and removed; untracked ones are removed.
     withRepo('git:discard', async (repo, options: { files: string[] }) => {
         const files = sanitizeFiles(options?.files)
         if (!files) return { success: false, error: 'Select at least one valid file to discard' }
         const git = gitFor(repo)
         const status = await git.status()
-        const untracked = new Set(status.not_added)
-        const tracked = files.filter(f => !untracked.has(f))
-        const fresh = files.filter(f => untracked.has(f))
+        const normalizedFiles = files.map(normalizePosixPath)
+        const untracked = new Set(status.not_added.map(normalizePosixPath))
+        const created = new Set(status.created.map(normalizePosixPath))
+        const tracked: string[] = []
+        const stagedNew: string[] = []
+        const fresh: string[] = []
+        for (const f of normalizedFiles) {
+            if (created.has(f)) {
+                stagedNew.push(f)
+            } else if (untracked.has(f)) {
+                fresh.push(f)
+            } else {
+                tracked.push(f)
+            }
+        }
         if (tracked.length) await git.checkout(['--', ...tracked])
-        if (fresh.length) await git.clean('f', ['--', ...fresh])
+        if (stagedNew.length) {
+            await git.raw(['rm', '--cached', '-r', '-f', '--quiet', '--', ...stagedNew])
+            await git.clean('fd', ['--', ...stagedNew])
+        }
+        if (fresh.length) await git.clean('fd', ['--', ...fresh])
         return { success: true }
     })
 
     withRepo('git:createBranch', async (repo, options: { branchName: string; checkout?: boolean }) => {
-        if (!isSafeRefName(options?.branchName)) return { success: false, error: 'Invalid branch name' }
+        if (!isSafeBranchName(options?.branchName)) return { success: false, error: 'Invalid branch name' }
         const git = gitFor(repo)
         if (options.checkout) await git.raw(['checkout', '-b', options.branchName])
         else await git.raw(['branch', '--', options.branchName])
@@ -410,20 +560,27 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
 
     withRepo('git:commitFiles', async (repo, options: { hash: string }) => {
         if (!isSafeCommitHash(options?.hash)) return { success: false, error: 'Invalid commit hash' }
-        const raw = await gitFor(repo).raw(['diff-tree', '--no-commit-id', '--name-status', '-r', '--root', options.hash])
-        const files = raw
-            .split(/\r?\n/)
-            .map(line => line.trim())
-            .filter(Boolean)
-            .map(line => {
-                const parts = line.split('\t')
-                const status = parts[0] || 'M'
-                if (parts.length >= 3) {
-                    return { status, oldPath: parts[1], path: parts[2] }
-                }
-                return { status, path: parts[1] || '' }
-            })
-            .filter(entry => entry.path.length > 0)
+        const raw = await gitFor(repo).raw([
+            '-c', 'core.quotePath=false',
+            'diff-tree', '--no-commit-id', '--name-status', '-r', '--root', '-z',
+            options.hash
+        ])
+        const tokens = raw.split('\0')
+        if (tokens.length > 0 && tokens[tokens.length - 1] === '') tokens.pop()
+        const files: Array<{ status: string; path: string; oldPath?: string }> = []
+        let i = 0
+        while (i < tokens.length) {
+            const status = tokens[i++]
+            if (!status) continue
+            if ((status.startsWith('R') || status.startsWith('C')) && i + 1 < tokens.length) {
+                const oldPath = tokens[i++]
+                const newPath = tokens[i++]
+                if (newPath) files.push({ status, oldPath, path: newPath })
+            } else if (i < tokens.length) {
+                const filePath = tokens[i++]
+                if (filePath) files.push({ status, path: filePath })
+            }
+        }
         return { success: true, files }
     })
 
@@ -436,9 +593,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
             }
             args.push('--', options.file)
         }
-        const diff = await gitFor(repo).raw(args)
-        if (diff.length > MAX_DIFF_BYTES) return { success: false, error: 'Diff too large to display' }
-        return { success: true, diff }
+        return await runGitDiffBounded(repo, args)
     })
 
     ipcMain.handle('git:clone', async (_event, options: { url: string; targetPath: string }) => {
@@ -459,11 +614,20 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
             if (target === workspacesRoot) {
                 return { success: false, error: 'Choose a folder name inside the workspaces directory' }
             }
-            if (fs.existsSync(target) && fs.readdirSync(target).length > 0) {
-                return { success: false, error: 'The destination folder already exists and is not empty' }
+            const existingStat = await fs.promises.lstat(target).catch((err: NodeJS.ErrnoException) => {
+                if (err.code === 'ENOENT') return null
+                throw err
+            })
+            if (existingStat) {
+                if (!existingStat.isDirectory()) {
+                    return { success: false, error: 'A file already exists at the destination path' }
+                }
+                if ((await fs.promises.readdir(target)).length > 0) {
+                    return { success: false, error: 'The destination folder already exists and is not empty' }
+                }
             }
             await fs.promises.mkdir(path.dirname(target), { recursive: true })
-            await authenticatedGit().raw(['clone', '--', url, target])
+            await authenticatedGit(workspacesRoot).raw(['clone', '--', url, target])
             return { success: true, path: target }
         } catch (error) {
             console.error('[Git] Clone failed:', errorText(error))

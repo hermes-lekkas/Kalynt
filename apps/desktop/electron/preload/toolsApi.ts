@@ -58,7 +58,8 @@ export const toolsApi = {
         getCallStack: (sessionId: string, threadId?: number) => ipcRenderer.invoke('debug:getCallStack', sessionId, threadId),
         getScopes: (sessionId: string, frameId: number) => ipcRenderer.invoke('debug:getScopes', sessionId, frameId),
         getVariables: (sessionId: string, variablesReference: number) => ipcRenderer.invoke('debug:getVariables', sessionId, variablesReference),
-        evaluate: (sessionId: string, expression: string, frameId?: number) => ipcRenderer.invoke('debug:evaluate', sessionId, expression, frameId),
+        evaluate: (sessionId: string, expression: string, frameId?: number, context?: 'watch' | 'repl' | 'hover') =>
+            ipcRenderer.invoke('debug:evaluate', sessionId, expression, frameId, context),
         addWatch: (sessionId: string, expression: string) => ipcRenderer.invoke('debug:addWatch', sessionId, expression),
         removeWatch: (sessionId: string, watchId: string) => ipcRenderer.invoke('debug:removeWatch', sessionId, watchId),
         getWatches: (sessionId: string) => ipcRenderer.invoke('debug:getWatches', sessionId),

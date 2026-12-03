@@ -8,7 +8,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FileSystemItem } from '../../../vite-env'
 import { useFolderChanges } from '../hooks/folderWatcher'
-import { dirName } from '../languages'
+import { dirName, normalizePath } from '../languages'
+import { PATH_RENAMED_EVENT } from './fileOps'
 
 export interface TreeRow {
     item: FileSystemItem
@@ -17,7 +18,7 @@ export interface TreeRow {
     loading: boolean
 }
 
-const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+const norm = (p: string) => normalizePath(p).replace(/\/+$/, '')
 
 function sortItems(items: FileSystemItem[]): FileSystemItem[] {
     return [...items].sort((a, b) => {
@@ -103,6 +104,63 @@ export function useFileTree(folder: string | null) {
     }, [loadDir])
 
     const collapseAll = useCallback(() => setExpanded(new Set()), [])
+
+    /** Preserves expanded folder paths and cached subtrees when a folder is renamed or moved. */
+    const renamePath = useCallback((from: string, to: string) => {
+        const oldNorm = norm(from)
+        const newNorm = norm(to)
+        if (!oldNorm || !newNorm || oldNorm === newNorm) return
+        const remap = (p: string) => {
+            const key = norm(p)
+            if (key === oldNorm) return newNorm
+            if (key.startsWith(oldNorm + '/')) return `${newNorm}${key.slice(oldNorm.length)}`
+            return null
+        }
+
+        setExpanded(prev => {
+            let mutated = false
+            const next = new Set<string>()
+            for (const key of prev) {
+                const remapped = remap(key)
+                if (remapped) {
+                    next.add(remapped)
+                    mutated = true
+                } else {
+                    next.add(key)
+                }
+            }
+            if (mutated) expandedRef.current = next
+            return mutated ? next : prev
+        })
+
+        setChildren(prev => {
+            let mutated = false
+            const next = new Map<string, FileSystemItem[]>()
+            for (const [key, items] of prev.entries()) {
+                const remappedKey = remap(key)
+                if (remappedKey) {
+                    mutated = true
+                    next.set(remappedKey, items.map(item => {
+                        const remappedItem = remap(item.path)
+                        return remappedItem ? { ...item, path: remappedItem } : item
+                    }))
+                } else {
+                    next.set(key, items)
+                }
+            }
+            if (mutated) childrenRef.current = next
+            return mutated ? next : prev
+        })
+    }, [])
+
+    useEffect(() => {
+        const onRenamed = (e: Event) => {
+            const detail = (e as CustomEvent<{ from?: string; to?: string }>).detail
+            if (detail?.from && detail?.to) renamePath(detail.from, detail.to)
+        }
+        window.addEventListener(PATH_RENAMED_EVENT, onRenamed)
+        return () => window.removeEventListener(PATH_RENAMED_EVENT, onRenamed)
+    }, [renamePath])
 
     /** Reloads the root and every open folder without collapsing anything. */
     const refresh = useCallback(async () => {
@@ -193,7 +251,7 @@ export function useFileTree(folder: string | null) {
 
     return {
         rows, error, rootLoading: !!root && loading.has(root) && !children.has(root),
-        toggle, expand, collapseAll, refresh, reveal, isExpanded: (p: string) => expanded.has(norm(p))
+        toggle, expand, collapseAll, refresh, reveal, renamePath, isExpanded: (p: string) => expanded.has(norm(p))
     }
 }
 

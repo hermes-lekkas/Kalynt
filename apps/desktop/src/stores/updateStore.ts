@@ -41,6 +41,7 @@ interface UpdateState {
     downloadProgress: DownloadProgress | null
     error: string | null
     lastChecked: number | null
+    skippedVersion: string | null
     showUpdateModal: boolean
     isConfigured: boolean
 
@@ -83,6 +84,7 @@ export const useUpdateStore = create<UpdateState>()(
             downloadProgress: null,
             error: null,
             lastChecked: null,
+            skippedVersion: null,
             showUpdateModal: false,
             isConfigured: false,
 
@@ -113,6 +115,7 @@ export const useUpdateStore = create<UpdateState>()(
                         set({
                             status: 'available',
                             updateInfo: result.updateInfo,
+                            skippedVersion: null,
                             showUpdateModal: true
                         })
                     } else {
@@ -167,10 +170,12 @@ export const useUpdateStore = create<UpdateState>()(
                 }
             },
 
-            // Dismiss update notification
+            // Dismiss update notification (and remember skipped version across restarts)
             dismissUpdate: () => {
+                const version = get().updateInfo?.version ?? get().skippedVersion
                 set({
                     showUpdateModal: false,
+                    skippedVersion: version,
                     status: 'idle',
                     updateInfo: null,
                     downloadProgress: null,
@@ -201,16 +206,10 @@ export const useUpdateStore = create<UpdateState>()(
                         set({ currentVersion: versionResult.version })
                     }
 
-                    // Configure GitHub token from safe storage
-                    const tokenResult = await window.electronAPI?.safeStorage?.get('github-update-token')
-                    if (tokenResult?.success && tokenResult.value) {
-                        const configResult = await window.electronAPI?.update?.configureToken(tokenResult.value)
-                        if (configResult?.success) {
-                            set({ isConfigured: true })
-                        }
-                    } else {
-                        await window.electronAPI?.update?.configureToken('')
-                    }
+                    // Check whether a GitHub update token is stored in main-process safeStorage
+                    // (main process reads the secret directly; renderer only checks presence).
+                    const hasTokenResult = await window.electronAPI?.safeStorage?.hasKey?.('github-update-token')
+                    set({ isConfigured: Boolean(hasTokenResult?.success && hasTokenResult.hasKey) })
 
                     const api = window.electronAPI?.update
                     if (!api) return
@@ -223,10 +222,11 @@ export const useUpdateStore = create<UpdateState>()(
                     }))
 
                     trackUnsub(api.onUpdateAvailable((info) => {
+                        const isSkipped = Boolean(info?.version && get().skippedVersion === info.version)
                         set({
                             status: 'available',
                             updateInfo: info,
-                            showUpdateModal: true,
+                            showUpdateModal: !isSkipped,
                             lastChecked: Date.now()
                         })
                     }))
@@ -276,6 +276,7 @@ export const useUpdateStore = create<UpdateState>()(
             storage: createJSONStorage(() => localStorage),
             partialize: (state) => ({
                 lastChecked: state.lastChecked,
+                skippedVersion: state.skippedVersion,
                 isConfigured: state.isConfigured,
                 currentVersion: state.currentVersion
             })

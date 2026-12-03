@@ -21,6 +21,8 @@ node_modules/
 /dist-electron/
 /release/
 /packages/*/dist
+/packages/native-core/target/
+/packages/native-macos/.build/
 /apps/*/dist
 /apps/*/dist-electron
 /apps/*/release

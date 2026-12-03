@@ -25,11 +25,42 @@ export interface IndexedFile {
     // Removed `content` and `tokenCount` to save RAM
 }
 
+const MAX_INDEX_FILES = 3000
+const MAX_FILE_BYTES = 256 * 1024
+const WORKER_BATCH_SIZE = 100
+
+const VALID_SYMBOL_TYPES = new Set<CodeSymbol['type']>(['class', 'function', 'interface', 'variable', 'method'])
+
+const PREFIX_KEYWORDS = new Set([
+    'const', 'let', 'var', 'function', 'return', 'import', 'export', 'from', 'class', 'interface',
+    'type', 'async', 'await', 'true', 'false', 'null', 'undefined', 'this', 'super', 'new', 'try',
+    'catch', 'finally', 'throw', 'for', 'while', 'switch', 'case', 'break', 'continue', 'default',
+    'else', 'typeof', 'instanceof', 'void', 'public', 'private', 'protected', 'readonly', 'static',
+    'extends', 'implements', 'def', 'self', 'none', 'elif', 'pass', 'with', 'lambda', 'yield',
+    'pub', 'struct', 'enum', 'impl', 'trait', 'match', 'mut', 'ref', 'use', 'mod', 'func',
+    'package', 'defer', 'chan', 'range', 'string', 'number', 'boolean', 'object', 'any', 'unknown',
+    'never', 'promise', 'array', 'record', 'console', 'window', 'document', 'math', 'json', 'date',
+    'error', 'map', 'set'
+])
+
+function normalizeSymbolType(raw: unknown): CodeSymbol['type'] {
+    if (typeof raw !== 'string') return 'function'
+    const lower = raw.toLowerCase()
+    if (VALID_SYMBOL_TYPES.has(lower as CodeSymbol['type'])) return lower as CodeSymbol['type']
+    if (lower.includes('class') || lower.includes('struct') || lower.includes('enum')) return 'class'
+    if (lower.includes('interface') || lower.includes('trait') || lower.includes('type')) return 'interface'
+    if (lower.includes('method')) return 'method'
+    if (lower.includes('var') || lower.includes('const')) return 'variable'
+    return 'function'
+}
+
 class AIMEService {
     private index: IndexedFile[] = []
+    private symbolByName = new Map<string, CodeSymbol[]>()
     private fuse: Fuse<CodeSymbol> | null = null
     private isIndexing = false
     private workspacePath: string | null = null
+    private workspaceGen = 0
     private avgdl = 0 // Average document length for BM25
 
     // Web Worker for off-thread indexing
@@ -72,18 +103,22 @@ class AIMEService {
     /**
      * Save the current index to persistent storage
      */
-    private async saveIndex() {
+    private async saveIndex(expectedGen?: number) {
         if (!this.workspacePath) return
+        if (expectedGen !== undefined && expectedGen !== this.workspaceGen) return
+        const targetWorkspace = this.workspacePath
+        const snapshot = this.index
         let db: IDBDatabase | null = null
         try {
             db = await this.openDB()
+            if (expectedGen !== undefined && expectedGen !== this.workspaceGen) return
             const database = db
             await new Promise<void>((resolve, reject) => {
                 const transaction = database.transaction(['aime-index'], 'readwrite')
                 const store = transaction.objectStore('aime-index')
                 store.put({
-                    workspacePath: this.workspacePath,
-                    index: this.index,
+                    workspacePath: targetWorkspace,
+                    index: snapshot,
                     timestamp: Date.now()
                 })
                 transaction.oncomplete = () => resolve()
@@ -239,10 +274,26 @@ class AIMEService {
     }
 
     /**
-     * Initialize indexing for a workspace (with Web Worker support)
+     * Initialize indexing for a workspace (prefers native Rust indexer, falls back to bounded batched worker / main thread)
      */
     async indexWorkspace(path: string) {
-        if (this.isIndexing || this.suspended()) return
+        if (this.suspended()) return
+        if (this.isIndexing && this.workspacePath === path) return
+
+        // Switching folders invalidates and cancels any in-flight indexing pass so stale files never leak.
+        const gen = ++this.workspaceGen
+        if (this.workspacePath !== path) {
+            if (this.worker) {
+                try { this.worker.postMessage({ type: 'cancel' }) } catch { /* ignore */ }
+                this.rejectPendingWorkerCallbacks(new Error('Workspace changed'))
+                this.worker.terminate()
+                this.worker = null
+            }
+            this.index = []
+            this.symbolByName.clear()
+            this.fuse = null
+        }
+
         this.isIndexing = true
         this.workspacePath = path
 
@@ -251,13 +302,15 @@ class AIMEService {
         try {
             // 1. Try to load from persistent storage first
             const cachedIndex = await this.loadIndex(path)
+            if (gen !== this.workspaceGen) return
             if (cachedIndex && cachedIndex.length > 0) {
                 this.index = cachedIndex
                 this.buildSearchIndex()
                 logger.agent.info('AIME: Loaded index from cache', { files: this.index.length })
 
                 // Keep the indexing lock held across incremental re-indexing.
-                await this.runReindexChanged()
+                await this.runReindexChanged(gen)
+                if (gen !== this.workspaceGen) return
 
                 // If we have enough files, we consider it "done" for now
                 if (this.index.length > 0) {
@@ -266,31 +319,117 @@ class AIMEService {
             }
 
             this.index = []
+            this.symbolByName.clear()
 
-            // 2. Full index logic follows...
-            // Try Web Worker first
+            // 2. Prefer Rust native indexer when available (zero renderer file-buffering overhead)
+            const electronAPI = globalThis.window.electronAPI
+            if (electronAPI?.fs?.indexWorkspace) {
+                try {
+                    const nativeResult = await electronAPI.fs.indexWorkspace({
+                        dirPath: path,
+                        maxFiles: MAX_INDEX_FILES,
+                        maxFileBytes: MAX_FILE_BYTES
+                    })
+                    if (gen !== this.workspaceGen) return
+                    const nativeFiles = Array.isArray(nativeResult?.files) ? nativeResult.files : null
+                    if (nativeResult?.success && nativeFiles) {
+                        for (const entry of nativeFiles) {
+                            if (!entry?.path) continue
+                            const symbols: CodeSymbol[] = (entry.symbols || []).map((s: any) => ({
+                                name: String(s.name ?? ''),
+                                type: normalizeSymbolType(s.type ?? s.kind),
+                                filePath: entry.path,
+                                line: Number(s.line) || 1,
+                                content: String(s.content ?? s.signature ?? s.context ?? '')
+                            })).filter((s: CodeSymbol) => s.name.length > 0)
+                            this.index.push({
+                                path: entry.path,
+                                lastModified: Number(entry.lastModified ?? entry.mtimeMs) || Date.now(),
+                                symbols
+                            })
+                        }
+                        this.buildSearchIndex()
+                        await this.saveIndex(gen)
+                        logger.agent.info('AIME: Native indexing complete', {
+                            files: this.index.length,
+                            symbols: this.getTotalSymbolCount()
+                        })
+                        return
+                    }
+                } catch (nativeErr) {
+                    if (gen !== this.workspaceGen) return
+                    logger.agent.warn('AIME: Native indexer unavailable or failed, falling back', { error: nativeErr })
+                }
+            }
+
+            if (gen !== this.workspaceGen) return
+
+            // 3. Bounded batched Web Worker fallback (256 KB per-file cap, max 3000 files)
             if (this.useWorker) {
-                const files = await this.collectFiles(path)
+                const files = await this.collectFiles(path, [], MAX_INDEX_FILES, gen)
+                if (gen !== this.workspaceGen) return
                 if (files.length > 0) {
-                    const fileData = await this.loadFileContents(files, path)
-                    const worker = this.initWorker()
-                    if (worker) {
+                    let workerFailed = false
+                    let cancelled = false
+                    for (let offset = 0; offset < files.length; offset += WORKER_BATCH_SIZE) {
+                        if (gen !== this.workspaceGen || this.suspended()) {
+                            cancelled = true
+                            break
+                        }
+                        const batchPaths = files.slice(offset, offset + WORKER_BATCH_SIZE)
+                        const batchData = await this.loadFileContents(batchPaths, path, gen)
+                        if (gen !== this.workspaceGen) return
+                        if (batchData.length === 0) continue
+
+                        const worker = this.initWorker()
+                        if (!worker) {
+                            workerFailed = true
+                            break
+                        }
                         try {
-                            await this.indexWithWorker(fileData)
-                            return
+                            const batchCancelled = await this.indexWithWorker(batchData, gen)
+                            if (gen !== this.workspaceGen) return
+                            if (batchCancelled) {
+                                cancelled = true
+                                break
+                            }
                         } catch (workerError) {
+                            if (gen !== this.workspaceGen) return
                             logger.agent.warn('AIME: Worker indexing failed, falling back to main thread', { error: workerError })
                             this.index = []
+                            this.symbolByName.clear()
+                            workerFailed = true
+                            break
                         }
+                    }
+
+                    if (!workerFailed) {
+                        if (gen !== this.workspaceGen) return
+                        this.buildSearchIndex()
+                        if (!cancelled) {
+                            await this.saveIndex(gen)
+                        }
+                        logger.agent.info('AIME: Worker indexing completed and synced to main thread', {
+                            files: this.index.length,
+                            symbols: this.getTotalSymbolCount(),
+                            cancelled
+                        })
+                        return
                     }
                 }
             }
 
-            // Fall back to main thread
+            if (gen !== this.workspaceGen) return
+
+            // 4. Main-thread fallback (bounded by MAX_INDEX_FILES and MAX_FILE_BYTES)
             await treeSitterService.init()
-            await this.scanDirectory(path)
+            if (gen !== this.workspaceGen) return
+            await this.scanDirectory(path, gen)
+            if (gen !== this.workspaceGen) return
             this.buildSearchIndex()
-            await this.saveIndex()
+            if (!this.suspended()) {
+                await this.saveIndex(gen)
+            }
             logger.agent.info('AIME: Indexing complete (main thread)', {
                 files: this.index.length,
                 symbols: this.getTotalSymbolCount()
@@ -298,26 +437,29 @@ class AIMEService {
         } catch (error) {
             logger.agent.error('AIME: Indexing failed', { error })
         } finally {
-            this.isIndexing = false
+            if (gen === this.workspaceGen) {
+                this.isIndexing = false
+            }
         }
     }
 
     /**
-     * Collect files to index
+     * Collect files to index (bounded by maxFiles)
      */
-    private async collectFiles(dir: string, files: string[] = []): Promise<string[]> {
+    private async collectFiles(dir: string, files: string[] = [], maxFiles = MAX_INDEX_FILES, gen?: number): Promise<string[]> {
+        if (files.length >= maxFiles || (gen !== undefined && gen !== this.workspaceGen)) return files
         const electronAPI = globalThis.window.electronAPI
         if (!electronAPI) return files
 
         const res = await electronAPI.fs.readDir(dir)
-        if (!res?.success || !res.items) return files
+        if (!res?.success || !res.items || (gen !== undefined && gen !== this.workspaceGen)) return files
 
         const EXCLUDE_DIRS = new Set([
             'node_modules', '.git', 'dist', 'build', '.next', 'out', 'coverage',
             '.cache', '.vscode', '.idea', '__pycache__', 'target', 'bin', 'obj',
             '.gradle', '.nuget', 'vendor', '.terraform', '.serverless'
         ])
-        
+
         // Comprehensive language support
         const INCLUDE_EXTS = new Set([
             // JavaScript/TypeScript ecosystem
@@ -357,10 +499,11 @@ class AIMEService {
         ])
 
         for (const item of res.items) {
+            if (files.length >= maxFiles || (gen !== undefined && gen !== this.workspaceGen)) break
             const itemPath = `${dir}/${item.name}`
             if (item.isDirectory) {
                 if (!EXCLUDE_DIRS.has(item.name) && !item.name.startsWith('.')) {
-                    await this.collectFiles(itemPath, files)
+                    await this.collectFiles(itemPath, files, maxFiles, gen)
                 }
             } else {
                 const ext = item.name.split('.').pop()?.toLowerCase() || ''
@@ -374,18 +517,22 @@ class AIMEService {
     }
 
     /**
-     * Load file contents for worker
+     * Load file contents for a worker batch, enforcing the 256 KB per-file cap.
      */
-    private async loadFileContents(filePaths: string[], workspacePath: string): Promise<any[]> {
+    private async loadFileContents(filePaths: string[], workspacePath: string, gen?: number): Promise<any[]> {
         const electronAPI = globalThis.window.electronAPI
         const files: any[] = []
 
         for (const path of filePaths) {
+            if (gen !== undefined && gen !== this.workspaceGen) break
             try {
+                // Stat first so oversized files (> 256 KB) are never read into renderer RAM.
+                const stats = await electronAPI?.fs.stat(path).catch(() => undefined)
+                if (stats?.success && typeof stats.size === 'number' && stats.size > MAX_FILE_BYTES) {
+                    continue
+                }
                 const res = await electronAPI?.fs.readFile(path)
-                if (res?.success && res.content) {
-                    // The real mtimeMs, so later incremental re-indexes see real changes.
-                    const stats = await electronAPI?.fs.stat(path).catch(() => undefined)
+                if (res?.success && res.content && res.content.length <= MAX_FILE_BYTES) {
                     const mtime = (stats?.success ? (stats.mtimeMs ?? stats.mtime) : 0) || 0
                     files.push({
                         path,
@@ -403,21 +550,22 @@ class AIMEService {
     }
 
     /**
-     * Index files using Web Worker, then sync worker-parsed results to main thread
+     * Index a batch of files using Web Worker, syncing symbols to main thread.
+     * Returns true if the worker reported cancellation (caller must not persist partial passes).
      */
-    private async indexWithWorker(files: any[]): Promise<void> {
-        logger.agent.info('AIME: Delegating indexing to Web Worker', { fileCount: files.length })
+    private async indexWithWorker(files: any[], gen?: number): Promise<boolean> {
+        logger.agent.info('AIME: Delegating indexing batch to Web Worker', { fileCount: files.length })
 
-        // Large workspaces take a while; the timeout scales with the file count.
+        // Timeout scales with batch file count.
         const timeoutMs = 30000 + files.length * 60
         const result = await this.sendToWorker('indexWorkspace', { files }, 'indexComplete', timeoutMs)
+        if (gen !== undefined && gen !== this.workspaceGen) return true
 
         if (result?.indexData) {
-            const validTypes = new Set<CodeSymbol['type']>(['class', 'function', 'interface', 'variable', 'method'])
             for (const entry of result.indexData) {
                 const symbols: CodeSymbol[] = (entry.symbols || []).map((s: any) => ({
                     name: s.name,
-                    type: validTypes.has(s.type) ? s.type : 'function',
+                    type: normalizeSymbolType(s.type),
                     filePath: entry.path,
                     line: s.line,
                     content: s.context || ''
@@ -428,29 +576,25 @@ class AIMEService {
                     symbols
                 })
             }
-            this.buildSearchIndex()
-            await this.saveIndex()
         }
 
-        logger.agent.info('AIME: Worker indexing completed and synced to main thread', {
-            files: this.index.length,
-            symbols: this.getTotalSymbolCount()
-        })
+        return Boolean(result?.cancelled)
     }
 
-    private async scanDirectory(dir: string) {
+    private async scanDirectory(dir: string, gen?: number) {
+        if (this.index.length >= MAX_INDEX_FILES || (gen !== undefined && gen !== this.workspaceGen)) return
         const electronAPI = globalThis.window.electronAPI
         if (!electronAPI) return
 
         const res = await electronAPI.fs.readDir(dir)
-        if (!res?.success || !res.items) return
+        if (!res?.success || !res.items || (gen !== undefined && gen !== this.workspaceGen)) return
 
         const EXCLUDE_DIRS = new Set([
             'node_modules', '.git', 'dist', 'build', '.next', 'out', 'coverage',
             '.cache', '.vscode', '.idea', '__pycache__', 'target', 'bin', 'obj',
             '.gradle', '.nuget', 'vendor', '.terraform', '.serverless'
         ])
-        
+
         // Comprehensive language support (same as collectFiles)
         const INCLUDE_EXTS = new Set([
             'ts', 'tsx', 'js', 'jsx', 'mjs', 'cjs', 'esm',
@@ -474,28 +618,34 @@ class AIMEService {
         ])
 
         for (const item of res.items) {
+            if (this.index.length >= MAX_INDEX_FILES || (gen !== undefined && gen !== this.workspaceGen)) break
             const itemPath = `${dir}/${item.name}`
             if (item.isDirectory) {
                 if (!EXCLUDE_DIRS.has(item.name) && !item.name.startsWith('.')) {
-                    await this.scanDirectory(itemPath)
+                    await this.scanDirectory(itemPath, gen)
                 }
             } else {
                 const ext = item.name.split('.').pop()?.toLowerCase() || ''
                 if (INCLUDE_EXTS.has(ext)) {
-                    await this.indexFile(itemPath)
+                    await this.indexFile(itemPath, gen)
                 }
             }
         }
     }
 
-    private async indexFile(filePath: string) {
+    private async indexFile(filePath: string, gen?: number) {
+        if (this.index.length >= MAX_INDEX_FILES || (gen !== undefined && gen !== this.workspaceGen)) return
         const electronAPI = globalThis.window.electronAPI
         try {
-            const res = await electronAPI.fs.readFile(filePath)
-            if (!res?.success || !res.content) return
+            const stats = await electronAPI.fs.stat(filePath).catch(() => undefined)
+            if (stats?.success && typeof stats.size === 'number' && stats.size > MAX_FILE_BYTES) return
 
-            const stats = await electronAPI.fs.stat(filePath)
+            const res = await electronAPI.fs.readFile(filePath)
+            if (!res?.success || !res.content || res.content.length > MAX_FILE_BYTES) return
+            if (gen !== undefined && gen !== this.workspaceGen) return
+
             const symbols = await this.extractSymbols(res.content, filePath)
+            if (gen !== undefined && gen !== this.workspaceGen) return
             const mtime = (stats?.success ? (stats.mtimeMs ?? stats.mtime) : 0) || Date.now()
 
             this.index.push({
@@ -582,6 +732,12 @@ class AIMEService {
 
     private buildSearchIndex() {
         const allSymbols = this.index.flatMap(f => f.symbols)
+        this.symbolByName.clear()
+        for (const symbol of allSymbols) {
+            const list = this.symbolByName.get(symbol.name)
+            if (list) list.push(symbol)
+            else this.symbolByName.set(symbol.name, [symbol])
+        }
         this.fuse = new Fuse(allSymbols, {
             keys: [
                 { name: 'name', weight: 0.7 },
@@ -595,6 +751,78 @@ class AIMEService {
         // Calculate average document length for BM25 (Approximated from symbols to save RAM)
         const totalSymbols = this.index.reduce((acc, f) => acc + f.symbols.length, 0)
         this.avgdl = this.index.length > 0 ? totalSymbols / this.index.length : 0
+    }
+
+    /**
+     * Zero-IPC synchronous symbol lookup for Fill-In-the-Middle (FIM) inline completions.
+     * Extracts recent identifier tokens from `prefix`, resolves matching indexed symbols
+     * from in-memory AIME tables, and formats 3–5 concise signatures within `maxChars`.
+     */
+    getSymbolContextForPrefix(prefix: string, currentFilePath?: string, maxChars: number = 1200): string {
+        if (!prefix || this.symbolByName.size === 0 || maxChars <= 0) return ''
+
+        const tail = prefix.length > 1500 ? prefix.slice(-1500) : prefix
+        const rawTokens = tail.match(/\b[A-Za-z_][A-Za-z0-9_]{2,}\b/g)
+        if (!rawTokens || rawTokens.length === 0) return ''
+
+        // Prioritize identifiers closest to the cursor.
+        const seenTokens = new Set<string>()
+        const identifiers: string[] = []
+        for (let i = rawTokens.length - 1; i >= 0; i--) {
+            const tok = rawTokens[i]
+            if (seenTokens.has(tok) || PREFIX_KEYWORDS.has(tok.toLowerCase())) continue
+            seenTokens.add(tok)
+            identifiers.push(tok)
+            if (identifiers.length >= 30) break
+        }
+
+        const matched: CodeSymbol[] = []
+        const seenSymbols = new Set<string>()
+        const normalizedCurrent = currentFilePath?.replace(/\\/g, '/')
+
+        for (const id of identifiers) {
+            const candidates = this.symbolByName.get(id)
+            if (!candidates || candidates.length === 0) continue
+
+            // Prefer definitions outside the current file (the cursor file already has local context).
+            const sorted = normalizedCurrent
+                ? [...candidates].sort((a, b) => {
+                    const aSame = a.filePath.replace(/\\/g, '/') === normalizedCurrent ? 1 : 0
+                    const bSame = b.filePath.replace(/\\/g, '/') === normalizedCurrent ? 1 : 0
+                    return aSame - bSame
+                })
+                : candidates
+
+            for (const sym of sorted) {
+                if (!sym.content.trim()) continue
+                const key = `${sym.filePath}:${sym.line}:${sym.name}`
+                if (seenSymbols.has(key)) continue
+                seenSymbols.add(key)
+                matched.push(sym)
+                break
+            }
+            if (matched.length >= 5) break
+        }
+
+        if (matched.length === 0) return ''
+
+        const blocks: string[] = []
+        let usedChars = 0
+        for (const sym of matched) {
+            const rel = this.workspacePath
+                ? sym.filePath.replace(this.workspacePath, '').replace(/^[/\\]/, '')
+                : sym.filePath
+            const sig = sym.content.trim().slice(0, 180)
+            const entry = `${rel}:${sym.line}: ${sig}`
+            if (usedChars + entry.length + 1 > maxChars) {
+                if (blocks.length === 0) blocks.push(entry.slice(0, maxChars))
+                break
+            }
+            blocks.push(entry)
+            usedChars += entry.length + 1
+        }
+
+        return blocks.join('\n')
     }
 
     private tokenize(text: string): string[] {
@@ -614,13 +842,14 @@ class AIMEService {
         const b = 0.75
         let score = 0
 
-        const docFreqs: Record<string, number> = {}
+        // Use Map (not plain object) so prototype keys like "constructor" or "toString" never produce NaN.
+        const docFreqs = new Map<string, number>()
         for (const token of fileTokens) {
-            docFreqs[token] = (docFreqs[token] || 0) + 1
+            docFreqs.set(token, (docFreqs.get(token) ?? 0) + 1)
         }
 
         for (const q of tokens) {
-            const f_q = docFreqs[q] || 0
+            const f_q = docFreqs.get(q) ?? 0
             if (f_q === 0) continue
 
             // Approximated IDF based on symbols instead of full content retention
@@ -646,8 +875,8 @@ class AIMEService {
     async search(query: string, limit = 10): Promise<CodeSymbol[]> {
         if (!this.fuse) return []
 
-        // 1. Get fuzzy matches for symbols
-        const fuseResults = this.fuse.search(query)
+        // 1. Get bounded fuzzy matches for symbols before BM25 disk reads
+        const fuseResults = this.fuse.search(query, { limit: 40 })
 
         // 2. Deduplicate concurrent file reads / BM25 calculations per unique file path
         const bm25ByPath = new Map<string, Promise<number>>()
@@ -687,20 +916,22 @@ class AIMEService {
      * Retrieve relevant context for an LLM prompt.
      * Uses a hybrid approach: Repo Map for awareness + Targeted snippets for precision.
      */
-    async retrieveContext(query: string, maxFiles: number = 8): Promise<string> {
+    async retrieveContext(query: string, maxFiles: number = 8, includeRepoMap: boolean = true): Promise<string> {
         const symbols = await this.search(query, 20)
         if (symbols.length === 0 && this.index.length > 0) {
-            // If no symbols match, try a fallback Repo Map
-            return this.generateRepoMap(1500)
+            // If no symbols match, try a fallback Repo Map when requested
+            return includeRepoMap ? this.generateRepoMap(1500) : 'No relevant context found.'
         }
         if (symbols.length === 0) return 'No relevant context found.'
 
         let context = '### Codebase Context\n\n'
 
         // Add a small repo map for structural awareness
-        const repoMap = this.generateRepoMap(800)
-        if (repoMap) {
-            context += repoMap + '\n---\n\n'
+        if (includeRepoMap) {
+            const repoMap = this.generateRepoMap(800)
+            if (repoMap) {
+                context += repoMap + '\n---\n\n'
+            }
         }
 
         context += '#### Targeted Code Snippets\n\n'
@@ -828,14 +1059,14 @@ class AIMEService {
     async retrieveContextWithMap(query: string, maxSymbolContext: number = 2000, maxMapTokens: number = 1500): Promise<string> {
         let context = ''
 
-        // Add repo map for project-wide awareness
+        // Add repo map for project-wide awareness (once, without duplicating inside retrieveContext)
         const repoMap = this.generateRepoMap(maxMapTokens)
         if (repoMap) {
             context += repoMap + '\n'
         }
 
         // Add targeted symbol context
-        const symbolContext = await this.retrieveContext(query)
+        const symbolContext = await this.retrieveContext(query, 8, false)
         if (symbolContext !== 'No relevant context found.') {
             // Trim to budget
             context += symbolContext.slice(0, maxSymbolContext)
@@ -851,16 +1082,19 @@ class AIMEService {
      */
     async reindexChanged() {
         if (this.isIndexing || this.suspended() || !this.workspacePath) return
+        const gen = this.workspaceGen
         this.isIndexing = true
         try {
-            await this.runReindexChanged()
+            await this.runReindexChanged(gen)
         } finally {
-            this.isIndexing = false
+            if (gen === this.workspaceGen) {
+                this.isIndexing = false
+            }
         }
     }
 
-    private async runReindexChanged() {
-        if (this.suspended() || !this.workspacePath) return
+    private async runReindexChanged(gen: number) {
+        if (this.suspended() || !this.workspacePath || gen !== this.workspaceGen) return
 
         const electronAPI = globalThis.window.electronAPI
         if (!electronAPI) return
@@ -870,13 +1104,15 @@ class AIMEService {
         let removed = 0
 
         for (let i = 0; i < this.index.length; i++) {
+            if (gen !== this.workspaceGen) return
             const file = this.index[i]
-            let stats: { success?: boolean; mtimeMs?: number; mtime?: number } | undefined
+            let stats: { success?: boolean; mtimeMs?: number; mtime?: number; size?: number } | undefined
             try {
                 stats = await electronAPI.fs.stat(file.path)
             } catch {
                 stats = { success: false }
             }
+            if (gen !== this.workspaceGen) return
             if (!stats?.success) {
                 // File is gone (fs:stat returns { success: false }); drop it from the index.
                 this.index.splice(i, 1)
@@ -884,12 +1120,15 @@ class AIMEService {
                 removed++
                 continue
             }
+            if (typeof stats.size === 'number' && stats.size > MAX_FILE_BYTES) continue
             try {
                 const mtime = stats.mtimeMs ?? stats.mtime ?? 0
                 if (mtime > file.lastModified) {
                     const res = await electronAPI.fs.readFile(file.path)
-                    if (res?.success && typeof res.content === 'string') {
+                    if (gen !== this.workspaceGen) return
+                    if (res?.success && typeof res.content === 'string' && res.content.length <= MAX_FILE_BYTES) {
                         const symbols = await this.extractSymbols(res.content, file.path)
+                        if (gen !== this.workspaceGen) return
                         this.index[i] = {
                             ...file,
                             lastModified: mtime,
@@ -906,19 +1145,23 @@ class AIMEService {
         // Files added since the last full index.
         let added = 0
         try {
-            const current = await this.collectFiles(this.workspacePath)
+            const current = await this.collectFiles(this.workspacePath, [], MAX_INDEX_FILES, gen)
+            if (gen !== this.workspaceGen) return
             for (const path of current) {
+                if (gen !== this.workspaceGen || this.index.length >= MAX_INDEX_FILES) break
                 if (indexed.has(path)) continue
-                await this.indexFile(path)
+                await this.indexFile(path, gen)
                 added++
             }
         } catch (error) {
             logger.agent.warn('AIME: New-file scan failed', { error })
         }
 
+        if (gen !== this.workspaceGen) return
+
         if (updated > 0 || added > 0 || removed > 0) {
             this.buildSearchIndex()
-            await this.saveIndex()
+            await this.saveIndex(gen)
             logger.agent.info('AIME: Incremental re-index', { updated, added, removed })
         }
     }

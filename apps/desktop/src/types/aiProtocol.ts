@@ -85,6 +85,10 @@ export interface ChatRequest {
     temperature?: number
     /** Local server context configured by the user; cloud adapters ignore it. */
     contextWindow?: number
+    /** Opt out of reasoning/thinking tokens for fast low-latency helpers (e.g. ghost text). */
+    disableThinking?: boolean
+    /** Opt out of prompt-cache write markers for one-shot ephemeral requests. */
+    disableCache?: boolean
 }
 
 export type StreamEvent =

@@ -32,7 +32,7 @@ export function SettingsSection({ title, description, children, actions }: { tit
 }
 
 /** One labelled setting with its control on the right. */
-export function SettingRow({ label, description, control, htmlFor }: { label: string; description?: ReactNode; control: ReactNode; htmlFor?: string }) {
+export function SettingRow({ label, description, control, htmlFor }: { label: ReactNode; description?: ReactNode; control: ReactNode; htmlFor?: string }) {
     return (
         <div className="set-row">
             <div className="set-row__text">

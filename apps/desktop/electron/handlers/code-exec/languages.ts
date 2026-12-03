@@ -30,6 +30,7 @@ export interface RunPlan {
 export interface PlanRunDeps {
     findBinary?: (name: string, workspace?: string | null) => Promise<string | null>
     detectDotnetVersion?: (dotnetBin: string) => Promise<string | null>
+    detectNodeVersion?: (nodeBin: string) => Promise<string | null>
     hasDotnetScript?: (workspace: string | null) => Promise<boolean>
     findCsprojInDir?: (dir: string) => string | null
 }
@@ -54,6 +55,25 @@ export function parseDotnetMajorVersion(versionOutput: string): number | null {
     if (!match) return null
     const major = Number.parseInt(match[1], 10)
     return Number.isFinite(major) ? major : null
+}
+
+export function parseNodeVersion(versionOutput: string): { major: number; minor: number } | null {
+    const match = /^\s*v?(\d+)\.(\d+)/.exec(String(versionOutput ?? ''))
+    if (!match) return null
+    const major = Number.parseInt(match[1], 10)
+    const minor = Number.parseInt(match[2], 10)
+    return Number.isFinite(major) && Number.isFinite(minor) ? { major, minor } : null
+}
+
+export function detectNodeVersion(nodeBin: string): Promise<string | null> {
+    return new Promise(resolve => {
+        execFile(nodeBin, ['--version'], { timeout: 5000, windowsHide: true }, (err, stdout, stderr) => {
+            if (err) return resolve(null)
+            const firstToken = `${stdout}${stderr}`.trim().split(/\s+/)[0] || ''
+            const parsed = parseNodeVersion(firstToken)
+            resolve(parsed ? firstToken.replace(/^v/, '') : null)
+        })
+    })
 }
 
 export function detectDotnetVersion(dotnetBin: string): Promise<string | null> {
@@ -193,6 +213,24 @@ export async function planRun(
             if (tsx) return { run: step(tsx, [script]), artifacts: [] }
             const tsNode = await findBin('ts-node', workspace)
             if (tsNode) return { run: step(tsNode, ['--transpile-only', script]), artifacts: [] }
+            const node = await findBin('node', workspace)
+            if (node) {
+                const rawVersion = await (deps.detectNodeVersion ?? detectNodeVersion)(node)
+                const parsed = rawVersion ? parseNodeVersion(rawVersion) : null
+                if (parsed) {
+                    const defaultEnabled = parsed.major >= 24
+                        || (parsed.major === 23 && parsed.minor >= 6)
+                        || (parsed.major === 22 && parsed.minor >= 18)
+                    if (defaultEnabled) {
+                        return { run: step(node, [script]), artifacts: [] }
+                    }
+                    const experimentalFlag = (parsed.major === 22 && parsed.minor >= 6)
+                        || (parsed.major === 23 && parsed.minor < 6)
+                    if (experimentalFlag) {
+                        return { run: step(node, ['--experimental-strip-types', script]), artifacts: [] }
+                    }
+                }
+            }
             return { run: step(isWindows ? 'npx.cmd' : 'npx', ['--yes', 'tsx', script]), artifacts: [] }
         }
         case 'python': {

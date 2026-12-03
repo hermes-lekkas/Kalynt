@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, Cpu, FileCode2, KeyRound, Lock, Plug } from 'lucide-react'
+import { ArrowDown, FileCode2, Lock, SlidersHorizontal } from 'lucide-react'
 import { useUiStore } from '../../../stores/uiStore'
 import type { FileItem } from '../../../types/ide'
 import { useAppStore } from '../../../stores/appStore'
@@ -16,6 +16,7 @@ import { baseName, relativePath } from '../../ide/languages'
 import { Transcript } from './Transcript'
 import { LiveTurnView } from './LiveTurnView'
 import { PlanPanel, RunFooter } from './RunExtras'
+import type { AgentSession, RunCheckpoint } from '../../../services/agent/session'
 import { ModeMenu, ModelPicker } from './ModelPicker'
 import type { AgentChatApi } from './useAgentChat'
 import type { ModelChoiceApi } from './useModelChoice'
@@ -33,12 +34,16 @@ interface AgentChatProps {
     files: FileItem[]
     folder: string | null
     canUseAgent: boolean
+    onUndo: (runId: string) => void
+    onReview: (checkpoint: RunCheckpoint, tools: AgentSession['tools']) => void
+    onShare?: (checkpoint: RunCheckpoint, tools: AgentSession['tools']) => void
 }
 
-export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent }: AgentChatProps) {
+export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent, onReview, onUndo, onShare }: AgentChatProps) {
     const [draft, setDraft] = useState('')
     const [scrolledUp, setScrolledUp] = useState(false)
     const composerRef = useRef<ComposerHandle>(null)
+    const setupRef = useRef<HTMLButtonElement>(null)
     const threadRef = useRef<HTMLDivElement>(null)
     const stickToBottom = useRef(true)
     const activeEditorPath = useWorkspaceFolderStore(s => s.records[spaceId]?.activeFile ?? null)
@@ -58,8 +63,8 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent }: 
     }, [pendingDraft])
 
     useEffect(() => {
-        const focus = () => composerRef.current?.focus()
-        const newChat = () => { chatRef.current.newChat(); requestAnimationFrame(focus) }
+        const focus = () => requestAnimationFrame(() => { if (composerRef.current) composerRef.current.focus(); else setupRef.current?.focus() })
+        const newChat = () => { chatRef.current.newChat(); focus() }
         const mention = (e: Event) => {
             const { path, name } = (e as CustomEvent<{ path: string; name: string }>).detail
             composerRef.current?.mention({ kind: 'file', label: name, detail: relativePath(path, folderRef.current), insert: `@[${name}](local://${path})` })
@@ -160,7 +165,7 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent }: 
                                 <p className="agent-chat__intro-title">What should we work on?</p>
                                 <p className="agent-chat__intro-text">
                                     The agent can read and search {folder ? 'this project' : 'your files'}, edit code, run commands and tests, and look things up on the web.
-                                    {chat.mode === 'full-auto' ? ' It works without asking, except for risky commands.' : ' It asks before changing files or running commands.'} Type @ to point it at a file.
+                                     Type @ to attach a file.
                                 </p>
                                 <div className="agent-chat__examples">
                                     {EXAMPLES.map(example => (
@@ -174,18 +179,14 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent }: 
                             <EmptyState
                                 title="Connect a model to start"
                                 description={model.blockedReason || 'Download a local model, connect Ollama / LM Studio, or use a cloud API key.'}
-                                actions={<>
-                                    <Button size="sm" icon={<Cpu size={14} />} onClick={() => openModels('models-local')}>Download a model</Button>
-                                    <Button size="sm" icon={<Plug size={14} />} onClick={() => openModels('models-server')}>Connect local server</Button>
-                                    <Button size="sm" icon={<KeyRound size={14} />} onClick={() => openModels('models-cloud')}>Add a cloud key</Button>
-                                </>}
+                                actions={<Button ref={setupRef} variant="primary" icon={<SlidersHorizontal size={14} />} onClick={() => openModels('models')}>Set up AI</Button>}
                             />
                         )
                     ) : session && (
                         <div className="agent-chat__messages">
                             <Transcript session={session} workspace={folder} revision={chat.revision} outputs={chat.outputs} approval={chat.approval} />
                             {chat.running && <LiveTurnView turn={chat.live} working={!chat.approval} />}
-                            <RunFooter session={session} folder={folder} running={chat.running} onUndo={chat.undoRun} onContinue={chat.continueRun} />
+                            <RunFooter session={session} folder={folder} running={chat.running} onUndo={onUndo} onContinue={chat.continueRun} onReview={onReview} onShare={onShare} />
                         </div>
                     )}
                 </div>
@@ -204,7 +205,7 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent }: 
             {model.blockedReason && !empty && <p className="agent-chat__blocked">{model.blockedReason}</p>}
             {session && <PlanPanel session={session} running={chat.running} />}
 
-            <Composer
+            {(!empty || model.ready || chat.running) && <Composer
                 ref={composerRef}
                 value={draft}
                 onChange={setDraft}
@@ -217,7 +218,7 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent }: 
                 contextPill={activeFilePill}
                 footer={<div className="agent-chat__controls"><ModelPicker model={model} /><ModeMenu mode={chat.mode} onChange={chat.setMode} /></div>}
                 sendLabel="Send to agent"
-            />
+            />}
         </div>
     )
 }

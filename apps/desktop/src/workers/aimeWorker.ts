@@ -307,7 +307,6 @@ async function handleIndexWorkspace(message: any) {
         path: f.path,
         relativePath: f.relativePath,
         symbols: f.symbols,
-        content: f.content.substring(0, 50000),
         language: f.language,
         lastModified: f.lastIndexed
     }))

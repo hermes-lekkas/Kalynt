@@ -21,8 +21,9 @@ export function decodeEntities(text: string): string {
     })
 }
 
-/** Elements whose content is never useful to read. */
-const DROP = /<(script|style|noscript|svg|template|iframe|canvas|form|select|button)\b[\s\S]*?<\/\1>/gi
+/** Elements whose content is never useful to read (keeps <form> containers so content inside forms is preserved). */
+const DROP = /<(script|style|noscript|svg|template|iframe|canvas|select|textarea|button)\b[\s\S]*?<\/\1>/gi
+const DROP_VOID = /<input\b[^>]*>/gi
 /** Page chrome, removed only when there is a <main> or <article> to fall back on. */
 const CHROME = /<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi
 
@@ -32,9 +33,10 @@ function absolutize(href: string, base: string): string {
 
 export function htmlToText(html: string, baseUrl: string): { title: string; text: string } {
     const title = decodeEntities((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').replace(/\s+/g, ' ').trim())
-    let body = html.replace(/<!--[\s\S]*?-->/g, '').replace(DROP, '')
-    const main = /<(main|article)\b[^>]*>([\s\S]*?)<\/\1>/i.exec(body)
-    body = main ? main[2] : (/<body[^>]*>([\s\S]*)<\/body>/i.exec(body)?.[1] ?? body).replace(CHROME, '')
+    let body = html.replace(/<!--[\s\S]*?-->/g, '').replace(DROP, '').replace(DROP_VOID, '')
+    const main = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(body)
+        ?? /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(body)
+    body = main ? main[1] : (/<body[^>]*>([\s\S]*)<\/body>/i.exec(body)?.[1] ?? body).replace(CHROME, '')
 
     // Code blocks first, so their whitespace survives.
     const codeBlocks: string[] = []

@@ -83,9 +83,30 @@ function cleanResponse(text: string): string {
         .replace(/<s>/g, '')
         .replace(/\[INST\]/g, '')
         .replace(/\[\/INST\]/g, '')
-
-        .replace(/\n?(user|assistant|system)\s*$/gi, '')
         .trim()
+}
+
+function cleanFIMResponse(text: string): string {
+    return text
+        .replace(/<\|(?:endoftext|im_end|im_start|fim_prefix|fim_suffix|fim_middle|fim_pad|file_sep|end_of_text|start_of_role)\|>/g, '')
+        .replace(/<\/?s>/g, '')
+        .replace(/\[\/?INST\]/g, '')
+}
+
+function supportsNativeFIM(modelId: string): boolean {
+    return /qwen2\.5-coder|starcoder|deepseek-coder/i.test(modelId)
+}
+
+function commentPrefixForLanguage(language?: string): string {
+    const lang = (language || '').toLowerCase()
+    if (/^(python|ruby|shell|bash|zsh|yaml|toml|perl|r|elixir|makefile|dockerfile|ini)$/.test(lang)) return '#'
+    if (/^(sql|lua|haskell)$/.test(lang)) return '--'
+    return '//'
+}
+
+function isNonTransientError(error: Error): boolean {
+    const msg = error.message || ''
+    return /No model loaded|Model configuration not found|Prompt is too long|Not enough memory|too large|damaged|invalid model|not supported|Aborted|AVX|reinstall/i.test(msg)
 }
 
 function getStopSequences(model: OfflineModel): string[] {
@@ -255,7 +276,7 @@ class OfflineLLMService {
             return true
         }
 
-        store.setLoading(true)
+        store.setLoading(true, modelId)
         console.log('[OfflineLLM] Loading model:', model.name)
 
         try {
@@ -389,7 +410,26 @@ class OfflineLLMService {
 
         this.isModelLoaded = false
         this.currentModelId = null
-        useModelStore.getState().setLoadedModel(null)
+        this.currentRequestId = null
+        this.actualContextSize = null
+        const store = useModelStore.getState()
+        store.setLoadedModel(null)
+        store.setDraftModelId(null)
+    }
+
+    private async cancelRequestById(requestId: string): Promise<boolean> {
+        if (this.currentRequestId === requestId) {
+            this.currentRequestId = null
+        }
+        try {
+            const cancelFn = globalThis.window.electronAPI?.cancelGeneration
+            if (!cancelFn) return false
+            const result = await cancelFn(requestId) as boolean | { success?: boolean }
+            return typeof result === 'boolean' ? result : Boolean(result?.success)
+        } catch (error) {
+            console.error('[OfflineLLM] Cancel error:', error)
+            return false
+        }
     }
 
     async generate(
@@ -435,6 +475,7 @@ class OfflineLLMService {
             return await new Promise((resolve, reject) => {
                 let fullText = ''
                 let completed = false
+                let myRequestId = ''
 
                 // An explicit timeoutMs resolves with the partial text; without one a
                 // generation runs to its end (or to user abort) — slow models are not
@@ -445,13 +486,13 @@ class OfflineLLMService {
                         if (!completed) {
                             completed = true
                             console.warn('[OfflineLLM] Generation timeout, cancelling engine generation and returning partial result')
-                            void this.cancelGeneration()
+                            if (myRequestId) void this.cancelRequestById(myRequestId)
                             resolve(cleanResponse(fullText))
                         }
                     }, timeoutMs)
                     : null
 
-                const requestId = streamFn(
+                myRequestId = streamFn(
                     {
                         prompt,
                         maxTokens: opts.maxTokens!,
@@ -467,9 +508,11 @@ class OfflineLLMService {
                     },
                     (error) => {
                         if (timeoutId) clearTimeout(timeoutId)
+                        if (this.currentRequestId === myRequestId) {
+                            this.currentRequestId = null
+                        }
                         if (completed) return
                         completed = true
-                        this.currentRequestId = null
 
                         if (error) {
                             if (error.includes('Aborted') || error.includes('abort')) {
@@ -484,12 +527,139 @@ class OfflineLLMService {
                     }
                 )
 
-                this.currentRequestId = requestId
+                this.currentRequestId = myRequestId
             })
         } catch (error) {
             console.error('[OfflineLLM] Streaming error:', error)
             throw error
         }
+    }
+
+    /**
+     * Offline Fill-In-the-Middle (FIM) completion for Ghost Text.
+     * Uses native FIM tokens on Qwen2.5-Coder / StarCoder / DeepSeek-Coder models
+     * and falls back to a clean FIM chat prompt on general GGUF models.
+     */
+    async generateFIM(
+        prefix: string,
+        suffix: string,
+        options: { language?: string; symbolContext?: string; maxTokens?: number; signal?: AbortSignal } = {}
+    ): Promise<string> {
+        if (options.signal?.aborted) return ''
+        if (!this.isModelLoaded || !this.currentModelId) {
+            throw new Error('No model loaded')
+        }
+
+        const model = getModelById(this.currentModelId)
+        if (!model) {
+            throw new Error('Model configuration not found')
+        }
+
+        const streamFn = globalThis.window.electronAPI?.generateCompletionStream
+        if (!streamFn) {
+            throw new Error('Streaming generation is not supported by the current app version.')
+        }
+
+        const maxTokens = options.maxTokens && options.maxTokens > 0 ? options.maxTokens : 96
+        const lang = options.language || 'plaintext'
+        const symbolContext = options.symbolContext?.trim() || ''
+
+        let prompt: string
+        let stopSequences: string[]
+
+        if (supportsNativeFIM(model.id)) {
+            const commentPrefix = commentPrefixForLanguage(lang)
+            const contextHeader = symbolContext
+                ? symbolContext
+                    .split('\n')
+                    .map(line => (line.startsWith('//') || line.startsWith('#') || line.startsWith('--') ? line : `${commentPrefix} ${line}`))
+                    .join('\n') + '\n'
+                : ''
+            prompt = `<|fim_prefix|>${contextHeader}${prefix}<|fim_suffix|>${suffix}<|fim_middle|>`
+            stopSequences = ['<|endoftext|>', '<|im_end|>', '<|fim_pad|>', '<|file_sep|>', '<|fim_prefix|>', '<|fim_suffix|>', '<|fim_middle|>']
+        } else {
+            const contextSection = symbolContext ? `Relevant workspace symbols:\n${symbolContext}\n\n` : ''
+            prompt = formatPrompt(model, [
+                {
+                    role: 'system',
+                    content: 'You are an inline code completion engine (fill-in-the-middle). Return ONLY the exact code to insert at <CURSOR> between <PREFIX> and <SUFFIX>. Do not repeat <PREFIX> or <SUFFIX>, do not wrap in markdown fences, and do not explain.'
+                },
+                {
+                    role: 'user',
+                    content: `${contextSection}Language: ${lang}\n<PREFIX>\n${prefix}<CURSOR><SUFFIX>\n${suffix}\n</SUFFIX>`
+                }
+            ])
+            stopSequences = [...getStopSequences(model), '\n\n\n']
+        }
+
+        return await new Promise<string>((resolve, reject) => {
+            let fullText = ''
+            let completed = false
+            let myRequestId = ''
+
+            const cleanupAbort = () => {
+                options.signal?.removeEventListener('abort', onAbort)
+            }
+
+            const onAbort = () => {
+                if (completed) return
+                completed = true
+                if (timeoutId) clearTimeout(timeoutId)
+                cleanupAbort()
+                if (myRequestId) void this.cancelRequestById(myRequestId)
+                resolve('')
+            }
+
+            if (options.signal?.aborted) {
+                resolve('')
+                return
+            }
+            options.signal?.addEventListener('abort', onAbort, { once: true })
+
+            const timeoutId = setTimeout(() => {
+                if (!completed) {
+                    completed = true
+                    cleanupAbort()
+                    if (myRequestId) void this.cancelRequestById(myRequestId)
+                    resolve(cleanFIMResponse(fullText))
+                }
+            }, 8000)
+
+            myRequestId = streamFn(
+                {
+                    prompt,
+                    maxTokens,
+                    temperature: 0.1,
+                    topP: 0.95,
+                    stopSequences
+                },
+                (token) => {
+                    if (completed) return
+                    fullText += token
+                },
+                (error) => {
+                    clearTimeout(timeoutId)
+                    cleanupAbort()
+                    if (this.currentRequestId === myRequestId) {
+                        this.currentRequestId = null
+                    }
+                    if (completed) return
+                    completed = true
+
+                    if (error) {
+                        if (error.includes('Aborted') || error.includes('abort')) {
+                            resolve('')
+                        } else {
+                            reject(new Error(error))
+                        }
+                    } else {
+                        resolve(cleanFIMResponse(fullText))
+                    }
+                }
+            )
+
+            this.currentRequestId = myRequestId
+        })
     }
 
     isLoaded(): boolean {
@@ -531,14 +701,16 @@ class OfflineLLMService {
         return this.currentRequestId !== null
     }
 
-    // Health check for loaded model
+    // Health check for loaded model — calls generateStream directly (never generate()) to avoid mutual recursion.
     async checkModelHealth(): Promise<boolean> {
         if (!this.isModelLoaded) return false
 
         try {
-            const result = await this.generate([
-                { role: 'user', content: 'Hello' }
-            ], { maxTokens: 5, timeoutMs: 5000 })
+            const result = await this.generateStream(
+                [{ role: 'user', content: 'Hello' }],
+                () => { },
+                { maxTokens: 5, timeoutMs: 5000 }
+            )
             return result.length > 0
         } catch (error) {
             console.error('[OfflineLLM] Model health check failed:', error)
@@ -555,31 +727,37 @@ class OfflineLLMService {
         maxRetries: number = 2
     ): Promise<string> {
         let lastError: Error | null = null
-        
+
         for (let attempt = 0; attempt <= maxRetries; attempt++) {
             try {
-                // Check model health before generation if not first attempt
-                if (attempt > 0 && (!this.isModelLoaded || !await this.checkModelHealth())) {
-                    console.log(`[OfflineLLM] Model not healthy, reloading for attempt ${attempt + 1}`)
-                    if (this.currentModelId) {
-                        await this.loadModel(this.currentModelId)
+                // Capture modelId BEFORE checkModelHealth() because a failed health check unloads & clears currentModelId.
+                if (attempt > 0) {
+                    const reloadId = this.currentModelId
+                    if (!this.isModelLoaded || !await this.checkModelHealth()) {
+                        console.log(`[OfflineLLM] Model not healthy, reloading for attempt ${attempt + 1}`)
+                        if (reloadId) {
+                            const reloaded = await this.loadModel(reloadId)
+                            if (!reloaded) throw new Error(useModelStore.getState().loadError || 'Failed to reload local model')
+                        }
                     }
                 }
-                
+
                 console.log(`[OfflineLLM] Generation attempt ${attempt + 1}/${maxRetries + 1}`)
                 return await this.generateStream(messages, onToken, options)
             } catch (error) {
-                lastError = error as Error
+                lastError = error instanceof Error ? error : new Error(String(error))
                 console.warn(`[OfflineLLM] Generation attempt ${attempt + 1} failed:`, lastError.message)
-                
-                if (attempt < maxRetries) {
-                    const delay = 1000 * Math.pow(2, attempt)
-                    console.log(`[OfflineLLM] Retrying in ${delay}ms...`)
-                    await new Promise(resolve => setTimeout(resolve, delay))
+
+                if (isNonTransientError(lastError) || attempt >= maxRetries) {
+                    throw lastError
                 }
+
+                const delay = 1000 * Math.pow(2, attempt)
+                console.log(`[OfflineLLM] Retrying in ${delay}ms...`)
+                await new Promise(resolve => setTimeout(resolve, delay))
             }
         }
-        
+
         throw lastError || new Error('All generation attempts failed')
     }
 

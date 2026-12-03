@@ -130,6 +130,7 @@ export function registerLLMInferenceHandlers(
             broadcast?.('llm:loaded', { modelId: options.modelId, ...info })
             return { success: true, ...info }
         } catch (error) {
+            memoryGuard.stop()
             console.error('[LLM] Load failed:', error)
             return { success: false, error: friendlyError(error) }
         }

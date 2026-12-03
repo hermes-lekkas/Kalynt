@@ -3,9 +3,11 @@
  */
 import path from 'node:path'
 import { detectHardwareInfo, getRealTimeStats } from '../services/hardware-service'
+import { validatePath } from '../utils/pathValidator'
 
 const ALLOWED_EXTERNAL_PROTOCOLS = new Set(['https:', 'http:', 'mailto:'])
 const ALLOWED_APP_PATHS = new Set(['temp', 'userData', 'logs', 'downloads', 'documents'] as const)
+const UNC_PATH_RE = /^(\\\\|\/\/)/
 
 type AllowedAppPath = 'temp' | 'userData' | 'logs' | 'downloads' | 'documents'
 
@@ -23,7 +25,12 @@ function isAllowedExternalUrl(raw: unknown): string | null {
     }
 }
 
-export function registerAppInfoHandlers(ipcMain: Electron.IpcMain, app: Electron.App, modelsDir: string) {
+export function registerAppInfoHandlers(
+    ipcMain: Electron.IpcMain,
+    app: Electron.App,
+    modelsDir: string,
+    getCurrentWorkspacePath?: () => string | null
+) {
     ipcMain.handle('get-app-path', () => app.getPath('userData'))
 
     ipcMain.handle('get-version', () => app.getVersion())
@@ -42,11 +49,36 @@ export function registerAppInfoHandlers(ipcMain: Electron.IpcMain, app: Electron
     })
 
     ipcMain.handle('shell:showItemInFolder', async (_event, itemPath: string) => {
-        if (typeof itemPath !== 'string' || !itemPath.trim() || !path.isAbsolute(itemPath) || itemPath.includes('\0')) {
+        if (typeof itemPath !== 'string' || !itemPath.trim() || itemPath.includes('\0')) {
             return { success: false, error: 'An absolute path is required.' }
         }
+        if (UNC_PATH_RE.test(itemPath)) {
+            console.warn('[AppInfo] Blocked shell:showItemInFolder for UNC path:', itemPath.slice(0, 120))
+            return { success: false, error: 'Network (UNC) paths are not allowed.' }
+        }
+        if (!path.isAbsolute(itemPath)) {
+            return { success: false, error: 'An absolute path is required.' }
+        }
+        const allowedRoots = [app.getPath('userData')]
+        const activeWorkspace = getCurrentWorkspacePath?.()
+        if (activeWorkspace) {
+            allowedRoots.unshift(activeWorkspace)
+        }
+        let safePath: string | null = null
+        for (const root of allowedRoots) {
+            try {
+                safePath = validatePath(root, itemPath)
+                break
+            } catch {
+                // Try next allowed root
+            }
+        }
+        if (!safePath) {
+            console.warn('[AppInfo] Blocked shell:showItemInFolder outside allowed roots:', itemPath.slice(0, 120))
+            return { success: false, error: 'Path must be inside the active workspace or application data directory.' }
+        }
         const electron = await import('electron')
-        electron.shell.showItemInFolder(path.resolve(itemPath))
+        electron.shell.showItemInFolder(safePath)
         return { success: true }
     })
 

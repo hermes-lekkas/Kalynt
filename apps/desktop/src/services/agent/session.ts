@@ -20,11 +20,33 @@ export interface ToolRecord {
     durationMs?: number
 }
 
+export interface CheckpointEntry {
+    /** Original content before the run (null if the file did not exist). */
+    before: string | null
+    /** Encoding of `before` ('utf8' by default, 'base64' for non-UTF-8 binary files). */
+    beforeEncoding?: 'utf8' | 'base64'
+    /** Expected content after the agent's last change (null if deleted; undefined for legacy checkpoints). */
+    after?: string | null
+    /** Encoding of `after` ('utf8' by default, 'base64' for binary files). */
+    afterEncoding?: 'utf8' | 'base64'
+}
+
+export interface CheckpointSkipped {
+    path: string
+    reason: 'oversize' | 'budget' | 'unreadable'
+}
+
 export interface RunCheckpoint {
     runId: string
     startedAt: number
+    /** Tool calls recorded during this run, when available. */
+    toolIds?: string[]
     /** Original content of each file the run changed (null: it didn't exist). */
     files: Record<string, string | null>
+    /** Full before/after snapshots (text or base64 binary) for conflict-checked undo. */
+    entries?: Record<string, CheckpointEntry>
+    /** Files that could not be snapshotted (oversize, directory budget exceeded, or unreadable). */
+    skipped?: CheckpointSkipped[]
     undone?: boolean
 }
 
