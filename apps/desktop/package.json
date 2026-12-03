@@ -145,7 +145,6 @@
                     ]
                 }
             ],
-            "publisherName": "Hermes Lekkas",
             "verifyUpdateCodeSignature": false
         },
         "mac": {
@@ -171,7 +170,9 @@
             "icon": "public/Kalynt.png",
             "executableName": "kalynt",
             "desktop": {
-                "MimeType": "x-scheme-handler/kalynt;"
+                "entry": {
+                    "MimeType": "x-scheme-handler/kalynt;"
+                }
             },
             "target": [
                 "AppImage",

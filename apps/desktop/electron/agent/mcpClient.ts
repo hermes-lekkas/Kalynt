@@ -448,6 +448,8 @@ export class McpManager {
             }
             conn.pending.clear()
             if (conn.proc.pid) {
+                try { conn.proc.stdin?.end() } catch { /* ignore */ }
+                try { conn.proc.kill() } catch { /* ignore */ }
                 void killProcessTree(conn.proc).catch(() => {
                     try { conn.proc.kill('SIGKILL') } catch { /* ignore */ }
                 })
