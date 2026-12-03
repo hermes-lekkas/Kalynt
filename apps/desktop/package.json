@@ -1,6 +1,6 @@
 {
     "name": "@kalynt/desktop",
-    "version": "2.1.0",
+    "version": "2.2.0",
     "private": true,
     "productName": "Kalynt",
     "author": {
@@ -136,6 +136,7 @@
         },
         "win": {
             "icon": "public/Kalynt_256x256.ico",
+            "artifactName": "${productName}-Setup-${version}.${ext}",
             "target": [
                 {
                     "target": "nsis",

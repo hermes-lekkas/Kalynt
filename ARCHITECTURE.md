@@ -1,6 +1,6 @@
 # Kalynt Architecture
 
-This document describes the architecture of **Kalynt 2.1**: its two Electron processes, security boundaries, service modules, collaboration protocol, build pipeline, and automated verification strategy.
+This document describes the architecture of **Kalynt 2.2**: its two Electron processes, security boundaries, service modules, native Rust/Swift helpers, collaboration protocol, build pipeline, and automated verification strategy.
 
 ---
 
@@ -14,6 +14,7 @@ Kalynt is a local-first desktop IDE with an integrated AI agent and serverless p
 | `packages/crdt` | Shared Yjs CRDT helpers |
 | `packages/networking` | WebRTC networking helpers |
 | `packages/shared` | Shared types and utilities |
+| `packages/native-core` | Optional Rust sidecar (`kalynt-core`) for fast workspace indexing and search across Linux, Windows, and macOS |
 | `packages/native-macos` | Optional Swift helper process for macOS (FSEvents, CoreML, memory trimming) |
 
 ```mermaid
@@ -60,7 +61,7 @@ graph TD
 ## 2. Process Model & Security Boundary
 
 - **Renderer:** Runs with `contextIsolation: true`, `sandbox: true`, and `nodeIntegration: false`. It has zero direct Node.js access; every disk, process, keychain, and model operation passes through `window.electronAPI`. In browser preview mode (`npm run dev:web`), `src/electronShim.ts` supplies an explicit web shim that surfaces desktop-only limitations cleanly rather than failing silently.
-- **Preload** (`electron/preload.ts`, composed from `electron/preload/{platformApi,workspaceApi,toolsApi,types}.ts`): Exposes a typed IPC API. Every `on*` listener returns an individual unsubscribe callback so components clean up safely without detaching sibling subscribers.
+- **Preload** (`electron/preload.ts`, composed from `electron/preload/{platformApi,workspaceApi,toolsApi,types}.ts`): Exposes a typed IPC API and runs under Electron's preload sandbox (using Web Crypto `globalThis.crypto` rather than Node built-ins, verified by `preload.test.mjs`). Every `on*` listener returns an individual unsubscribe callback so components clean up safely without detaching sibling subscribers.
 - **Main process** (`electron/main.ts`): Registers IPC handlers, creates the window (`appWindow.ts`, enforcing CSP headers on every response), queues cold-start `process.argv` and macOS `open-url` deep links until the renderer drains them (`deep-link:consume`), starts the loopback signaling server and extension host, and initializes `electron-updater`. On quit, `shutdownApp()` stops every Kalynt-owned process before exiting (bounded to 3 seconds).
 
 ### Main-Process Security Controls
@@ -70,10 +71,10 @@ graph TD
 | **Filesystem access** | `electron/utils/pathValidator.ts` | Resolves every path against the active workspace root via `fs.realpath`, preventing `..` and symlink escapes (including parent-symlink resolution for new files and Windows drive/UNC normalization). |
 | **Process spawning** | `handlers/code-exec/`, `terminal/dependencyManager.ts` | Uses argument lists (`shell: false`) with shell-style argument parsing; no shell interpolation for Run or package managers. |
 | **Agent commands** | `electron/agent/exec.ts`, `src/services/agent/approvals.ts` | Runs through the user's shell in a non-interactive environment behind three approval modes (*Ask before changes*, *Auto-edit*, *Full auto*). Destructive/elevated commands (`sudo`, `rm -rf`, force push, `git reset --hard`, pipe-to-shell, etc.) always prompt. Stop kills the entire process tree. |
-| **Agent web fetches** | `electron/agent/web.ts`, `netGuard.ts` | Resolves DNS and validates every redirect hop against private/loopback IP ranges; local/private targets require explicit user approval. |
+| **Agent web fetches** | `electron/agent/web.ts`, `htmlToText.ts`, `netGuard.ts` | Enforces strict `http:`/`https:` URL protocols, resolves DNS and validates every redirect hop against private/loopback IP ranges (local/private targets require explicit user approval), and strips HTML/scripts/comments with a linear-time state-machine parser. |
 | **Secrets & keys** | `handlers/safeStorage.ts`, `electron/ai/index.ts` | Encrypts provider API keys, TURN credentials, room passwords, and GitHub tokens via OS keychain (`safeStorage`) with atomic, owner-only writes. Provider keys never return to the renderer. |
-| **Git credentials** | `handlers/git.ts` | Passes tokens per invocation without writing to `.git/config`; clone rejects option-like and `file://` URLs. |
-| **Extensions & themes** | `electron/extensions/` | Open VSX downloads only; VSIX extraction and JSONC theme `include` resolution guard against path traversal; extension host runs in a separate process with filtered environment variables. |
+| **Git credentials** | `handlers/git.ts` | Passes tokens per invocation without writing to `.git/config`, strips unsafe `GIT_*`/`PAGER`/`EDITOR`/`VISUAL` environment variables (`simple-git` v4), and rejects option-like and `file://` URLs on clone. |
+| **Extensions & themes** | `electron/extensions/`, `electron/utils/safeZip.ts` | Open VSX downloads only; custom traversal-safe VSIX zip extraction (`safeZip.ts`, replacing `extract-zip`) and JSONC theme `include` resolution guard against path traversal; extension host runs in a separate process with filtered environment variables. |
 | **Deep links** | `electron/main.ts` | Validates `kalynt://join/<roomId>` protocol, host, segment syntax, raw `..` traversal, and query/hash payloads before queuing or forwarding to the renderer. |
 | **Signaling server** | `electron/signalingServer.ts` | Binds strictly to `127.0.0.1:4444`. |
 
@@ -89,7 +90,7 @@ graph TD
 | `editor-state.ts` | Atomic, owner-only persistence of unsaved editor draft snapshots in `<userData>/editor-state/`, supporting debounced async writes and synchronous close/reload flushes. |
 | `git.ts` | Status, diff, stage/unstage, commit, multi-remote non-detaching tracking branch checkout (`checkoutBranch`) & renamed-branch push (`pushBranch`), stash, fetch/pull, log, and clone via `simple-git`. |
 | `terminal.ts` | PTY sessions (`terminalService.ts`), `TaskRunnerService` IPC, and LSP request/notification/diagnostic routing (`languageGateway.ts`). |
-| `code-execution.ts`, `code-exec/` | Single-file execution across 25+ languages, sanitized Nim temporary module naming with awaited `finally` cleanup, and .NET 10+ `dotnet run --file` (with `.csproj`/`.csx`/`dotnet-script` and F# `fsi` support). |
+| `code-execution.ts`, `code-exec/` | Single-file execution across 25+ languages, native Node `>=22.6` TypeScript type-stripping execution before `npx` fallback, sanitized Nim temporary module naming with awaited `finally` cleanup, and .NET 10+ `dotnet run --file` (with `.csproj`/`.csx`/`dotnet-script` and F# `fsi` support). |
 | `build.ts`, `build-tasks.ts` | Build task detection and execution from `tasks.json` (JSONC), npm scripts, and project providers. |
 | `debug.ts`, `debug/` | Debug Adapter Protocol (DAP) transport, launch configs, session manager with `getScopes(sessionId, frameId)`, Python (`debugpy`), C/C++ (`gdb`), Go (`dlv`), and standalone Microsoft `vscode-js-debug` (`js-debug-dap` TCP child-session `startDebugging` handshake). |
 | `runtime.ts`, `services/runtime-manager.ts`, `services/runtimes/` | Detection, installation, and removal of 34 language runtimes (including `rustup-init` / `rustup-init.exe` basename preservation and managed Rust verification). |
@@ -112,7 +113,7 @@ All cloud and loopback local-server requests execute in the main process (`ai/in
 
 `ai/models.ts` separates live catalog responses (`source: 'live'`, keeping empty/filtered 200 responses honest instead of inventing fallback models), auth errors (`source: 'error'`), and explicit offline fallbacks (`source: 'fallback'`, `live: false`).
 
-`electron/agent/` provides sandboxed-workspace file discovery (`files.ts`), non-interactive command execution (`exec.ts`, 2 MB output cap), SSRF-checked web search/fetch (`web.ts`, `netGuard.ts`), and atomic per-workspace conversation storage (`sessions.ts` in `<userData>/agent-sessions/`).
+`electron/agent/` provides sandboxed-workspace file discovery (`files.ts`), non-interactive command execution (`exec.ts`, 2 MB output cap), SSRF-checked web search/fetch with linear-time HTML stripping (`web.ts`, `htmlToText.ts`, `netGuard.ts`), workspace-scoped stdio MCP server management (`mcpClient.ts` reading `.kalynt/mcp.json`), and atomic per-workspace conversation storage (`sessions.ts` in `<userData>/agent-sessions/`).
 
 ### 3.3 Language Servers & Extensions (`terminal/`, `extensions/`)
 
@@ -152,11 +153,11 @@ All cloud and loopback local-server requests execute in the main process (`ai/in
 ## 5. Build & Packaging
 
 - **Vite (`apps/desktop/vite.config.ts`):** Produces `dist/` (renderer), `dist-electron/main.js`, preload, and extension-host bundles. Terser uses `passes: 1` (required for Monaco compatibility) and retains `console.error`/`console.warn`.
-- **Native modules & `electron-builder`:** `build.npmRebuild` is set to `false` in `apps/desktop/package.json` so `electron-builder` never triggers a nested workspace-pruning `npm install --production`. Instead, `npm run rebuild:native` explicitly runs `electron-rebuild --module-dir ../.. --only node-pty` (via direct devDependency `@electron/rebuild` `^4.0.3`, requiring Node `>= 22.12.0`). All local packaging scripts invoke `rebuild:native` before `electron-builder --publish never`.
-- **Packaged AI runtime (`scripts/after-pack.cjs`):** Ships `node-llama-cpp` and `@node-llama-cpp/*` in `extraResources` outside `app.asar` and copies the hoisted runtime dependency closure into `resources/node_modules`.
+- **Native modules & `electron-builder`:** `build.npmRebuild` is set to `false` in `apps/desktop/package.json` so `electron-builder` never triggers a nested workspace-pruning `npm install --production`. Instead, `npm run rebuild:native` explicitly runs `electron-rebuild --module-dir ../.. --only node-pty` (via `@electron/rebuild` `^4.2.1`, requiring Node `>= 22.12.0`). All local packaging scripts invoke `rebuild:native` before `electron-builder` v26 (`--publish never`).
+- **Packaged AI runtime & native binaries (`scripts/after-pack.cjs`):** Ships `node-llama-cpp` and `@node-llama-cpp/*` in `extraResources` outside `app.asar`, copies both hoisted and nested (`node-llama-cpp/node_modules/*`, e.g., `slice-ansi`) runtime dependencies into `resources/node_modules`, packages the Rust `kalynt-core` binary into `resources/bin/`, and ensures `0755` executable permissions on macOS `node-pty` `spawn-helper` binaries.
 - **Targets & CI (`.github/workflows/build.yml`, `verify.yml`):**
   - Linux: `AppImage` + `deb` + `latest-linux.yml`
-  - Windows: NSIS x64 `.exe` + `latest.yml`
+  - Windows: NSIS x64 `Kalynt-Setup-<version>.exe` + `latest.yml`
   - macOS: `dmg` + `zip` + `latest-mac.yml` (ZIP payload required by `electron-updater`'s `MacUpdater`)
 
 ---
@@ -165,11 +166,11 @@ All cloud and loopback local-server requests execute in the main process (`ai/in
 
 | Command | Coverage |
 | --- | --- |
-| `npm test` | Discovers and runs all `*.test.mjs` suites under `apps/desktop/{electron,src}` (150+ unit & loopback integration tests covering AI adapters, local servers, GGUF engine, downloads, editor recovery, atomic saves, search, Git multi-remote checkout, Monaco diff/reliability, LSP gateway, DAP scopes & Node adapter, Rust installer, Nim/C# execution, TaskRunner shutdown, extensions/themes, Workspace Review, browser mode, and E2EE/collaboration) plus strict `tsc --noEmit` across `packages/{crdt,networking,shared}`. |
-| `npm run lint` | ESLint across all TypeScript/TSX files including React Hooks and security rules. |
+| `npm test` | Discovers and runs all `*.test.mjs` suites under `apps/desktop/{electron,src}` (180+ unit & loopback integration tests covering sandboxed preload safety, AI adapters, local servers, GGUF engine, MCP client, Rust core, HTML stripper, downloads, editor recovery, atomic saves, search, Git multi-remote checkout, Monaco diff/reliability, LSP gateway, DAP scopes & Node adapter, Rust installer, offline TS/Nim/C# execution, TaskRunner shutdown, extensions/themes, Workspace Review, browser mode, and E2EE/collaboration) plus strict `tsc --noEmit` across `packages/{crdt,networking,shared}`. |
+| `npm run lint` | ESLint 10 flat config (`eslint.config.mjs`) across all TypeScript/TSX files including React Hooks and security rules. |
 | `npm run typecheck --workspace=apps/desktop` | Renderer (`tsconfig.json`) and Electron main/preload (`tsconfig.node.json`) type checks. |
 | `npm run typecheck:fixtures --workspace=apps/desktop` | Monaco editor interaction fixture type check. |
 | `npm run website:build` | Builds the static landing website into `dist/website`. |
-| `bash apps/desktop/scripts/smoke-linux-ci.sh` | Runs the isolated production Electron smoke suite (`scripts/smoke.cjs`) inside a disposable D-Bus + GNOME keyring + Xvfb session, testing preload isolation, FS, watchers, Git, real PTY spawn/resize/write/output/kill (plus missing-ID failure checks), tasks, agent tools/sessions, local-server streaming, optional Python `debugpy` (`KALYNT_SMOKE_PYTHON`), and optional GGUF inference (`KALYNT_SMOKE_MODEL`). With `KALYNT_SMOKE_RESOURCES`, also validates packaged `app.asar` version (`2.1.0`), bundle hashes, and packaged `node-llama-cpp` loading. |
+| `bash apps/desktop/scripts/smoke-linux-ci.sh` | Runs the isolated production Electron smoke suite (`scripts/smoke.cjs`) inside a disposable D-Bus + GNOME keyring + Xvfb session, testing preload isolation, FS, watchers, Git, real PTY spawn/resize/write/output/kill (plus missing-ID failure checks), tasks, agent tools/sessions, local-server streaming, optional Python `debugpy` (`KALYNT_SMOKE_PYTHON`), optional UI screenshot capture (`KALYNT_SMOKE_SCREENSHOTS`), and optional GGUF inference (`KALYNT_SMOKE_MODEL`). With `KALYNT_SMOKE_RESOURCES`, also validates packaged `app.asar` version (`2.2.0`), bundle hashes, packaged Rust `kalynt-core`, and packaged `node-llama-cpp` loading. |
 
-*Updated for Kalynt v2.1.0 — November 21, 2026.*
+*Updated for Kalynt v2.2.0 — December 4, 2026.*

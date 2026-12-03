@@ -120,7 +120,10 @@ mod tests {
         assert_eq!(parsed.get("ok").and_then(JsonValue::as_bool), Some(true));
         let res = parsed.get("result").unwrap();
         assert_eq!(res.get("pong").and_then(JsonValue::as_bool), Some(true));
-        assert_eq!(res.get("version").and_then(JsonValue::as_str), Some("2.1.0"));
+        assert_eq!(
+            res.get("version").and_then(JsonValue::as_str),
+            Some(env!("CARGO_PKG_VERSION"))
+        );
 
         let err_resp = process_request_line(r#"{"id":2,"method":"does_not_exist","params":{}}"#);
         let err_parsed = json::parse(&err_resp).unwrap();

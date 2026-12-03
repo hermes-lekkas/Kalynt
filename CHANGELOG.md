@@ -2,6 +2,36 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v2.2.0] - 2026-12-04
+
+### Highlights
+
+- **Cross-platform runtime & packaging fixes:** Fixed a critical sandboxed preload crash on startup, repaired macOS `node-pty` `spawn-helper` executable permissions (`posix_spawnp failed`), bundled nested `node-llama-cpp` dependencies (`slice-ansi`) in packaged installers, and packaged the Rust `kalynt-core` sidecar across Linux, Windows, and macOS.
+- **Offline TypeScript execution:** Standalone `.ts` files now execute directly with Node's built-in type stripping (`>=22.6`) before falling back to `npx`, eliminating 60+ second offline stalls.
+- **Security hardening & dependency upgrades:** Upgraded to Electron 42, ESLint 10, Vite 7.3, `electron-builder` 26, `simple-git` 4, and `electron-updater` 6.8; resolved all 17 CodeQL security alerts and all runtime npm audit vulnerabilities; removed deprecated `extract-zip`.
+- **Native Rust Core & MCP support:** Shipped the Rust `packages/native-core` (`kalynt-core`) workspace indexing sidecar and workspace-scoped stdio Model Context Protocol (MCP) client (`.kalynt/mcp.json`) for the AI agent.
+- **Community & contributor improvements:** Added a welcoming `CONTRIBUTING.md`, `.github/SUPPORT.md`, `.github/PULL_REQUEST_TEMPLATE.md`, and a First-Session Feedback issue template.
+
+### Fixes & Reliability
+
+- **Sandboxed preload fix (`apps/desktop/electron/preload.ts`):** Replaced `import crypto from 'node:crypto'` with `globalThis.crypto?.randomUUID()` so the sandboxed preload never fails to load at startup, and added a dedicated regression test (`preload.test.mjs`).
+- **macOS terminal & packaged inference (`after-pack.cjs`, `terminalService.ts`):** Ensured `0755` executable permissions on `node-pty`'s macOS `spawn-helper` both at runtime and during packaging; copied nested `node-llama-cpp/node_modules/*` (including `slice-ansi`) into packaged `resources/node_modules` so local GGUF loading works identically inside packaged apps.
+- **Windows installer naming & cleanup:** Standardized Windows NSIS artifact naming to `Kalynt-Setup-2.2.0.exe` (matching `latest.yml` auto-updater metadata), fixed Windows `EBUSY` temp-directory cleanup on MCP stdio shutdown, and added a clean shutdown guard to `scripts/smoke.cjs`.
+- **Zero Vite mixed-chunk warnings:** Removed mixed static/dynamic module imports across `appStore.ts` and `binaries.ts` so renderer and main-process Vite builds produce clean chunk graphs with zero warnings.
+
+### Security
+
+- **All 17 CodeQL alerts resolved:**
+  - Replaced regex HTML/comment/tag stripping in agent web fetching with a linear-time state-machine parser (`electron/agent/htmlToText.ts`) and strict `http:`/`https:` URL allowlisting (`electron/agent/web.ts`).
+  - Removed `process.env.COMSPEC` lookup in `electron/handlers/code-exec/binaries.ts`.
+  - Replaced dynamic string interpolation in test esbuild shims with runtime globals.
+- **Dependency & toolchain upgrades:** Electron `40.6.1 → 42.11.18`, `electron-builder` `25.1.8 → 26.18.0`, `electron-updater` `^6.8.11`, `@electron/rebuild` `^4.2.1`, `simple-git` `^4.1.0` (with strict `GIT_*`/`PAGER`/`EDITOR`/`VISUAL` env stripping), `vite` `^7.3.8`, `terser` `^5.51.4`, `uuid` `^11.1.1`, ESLint 10 flat config (`eslint.config.mjs`), and removal of deprecated `extract-zip` (standardized on `safeZip.ts`). `npm audit --omit=dev` reports **0 runtime vulnerabilities**.
+
+### Upgrading
+
+- **From v2.1.0:** In-place upgrade; all workspaces, unsaved drafts, saved conversations, local models, extensions, encrypted rooms, and OS keychain secrets are preserved.
+- **From v2.0.0:** Save open files before updating; all peers in an encrypted collaboration room must upgrade together (protocol v2).
+
 ## [v2.1.0] - 2026-11-21
 
 ### Upgrading from 2.0.0

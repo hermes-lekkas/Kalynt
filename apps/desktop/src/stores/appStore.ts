@@ -112,7 +112,7 @@ export const useAppStore = create<AppState>()(
     persist(
         (set, get) => ({
             isInitialized: false,
-            version: '2.1.0',
+            version: '2.2.0',
             spaces: [],
             currentSpace: null,
             apiKeys: {},

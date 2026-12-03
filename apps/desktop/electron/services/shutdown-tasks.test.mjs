@@ -53,7 +53,7 @@ async function loadShutdownBundle() {
                             isPackaged: false,
                             getAppPath: () => globalThis.__KALYNT_TEST_ROOT,
                             getPath: () => globalThis.__KALYNT_TEST_ROOT,
-                            getVersion: () => '2.1.0',
+                            getVersion: () => '2.2.0',
                             on: () => {},
                             once: () => {},
                             off: () => {},

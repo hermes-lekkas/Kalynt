@@ -158,7 +158,7 @@ const updateShim = {
     checkForUpdates: () => Promise.resolve({ success: true, updateAvailable: false }),
     downloadUpdate: noopAsync,
     installUpdate: noopAsync,
-    getVersion: () => Promise.resolve({ success: true, version: '2.1.0-web' }),
+    getVersion: () => Promise.resolve({ success: true, version: '2.2.0-web' }),
     getStatus: () => Promise.resolve({ success: true, checking: false, downloading: false }),
     onUpdateChecking: noopReturn,
     onUpdateAvailable: noopReturn,
@@ -313,7 +313,7 @@ const windowControlsShim = {
 export const electronAPIShim = {
     platform: 'browser' as const,
     getAppPath: () => Promise.resolve('/'),
-    getVersion: () => Promise.resolve('2.1.0-web'),
+    getVersion: () => Promise.resolve('2.2.0-web'),
     getModelsDirectory: () => Promise.resolve('/models'),
     getHardwareInfo: () => Promise.resolve({
         cpuCores: typeof navigator !== 'undefined' ? (navigator.hardwareConcurrency || 4) : 4,

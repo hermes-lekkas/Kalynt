@@ -12,8 +12,9 @@
   </p>
 
   [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-  [![Version](https://img.shields.io/badge/version-v2.1.0-green)](https://github.com/hermes-lekkas/Kalynt/releases)
+  [![Version](https://img.shields.io/badge/version-v2.2.0-green)](https://github.com/hermes-lekkas/Kalynt/releases)
   [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](https://github.com/hermes-lekkas/Kalynt/releases)
+  [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
   [![Reddit](https://img.shields.io/badge/reddit-r%2FKalynt__IDE-FF4500?logo=reddit)](https://reddit.com/r/Kalynt_IDE)
   [![YouTube](https://img.shields.io/badge/YouTube-Kalynt-FF0000?logo=youtube)](https://youtu.be/pV7THS2ZGls)
   [![Spotify](https://img.shields.io/badge/Spotify-Podcast-1DB954?logo=spotify)](https://open.spotify.com/show/0Hm1TtyPtzpRkhGCZjaAbb)
@@ -22,6 +23,8 @@
 <p align="center">
   <a href="https://github.com/hermes-lekkas/Kalynt/releases/latest"><strong>Download Latest Release</strong></a> ·
   <a href="https://hermes-lekkas.github.io/Kalynt/"><strong>Website & Setup Guide</strong></a> ·
+  <a href="./CONTRIBUTING.md"><strong>Contribute</strong></a> ·
+  <a href="./.github/SUPPORT.md"><strong>Get Help</strong></a> ·
   <a href="./ARCHITECTURE.md"><strong>Architecture</strong></a> ·
   <a href="./CHANGELOG.md"><strong>Changelog</strong></a> ·
   <a href="https://github.com/hermes-lekkas/Kalynt/discussions"><strong>Discussions</strong></a>
@@ -86,15 +89,21 @@ For code edits, use **Ask before changes**, inspect every proposed diff, and run
 
 ---
 
-## Highlights in v2.1.0
+## Highlights in v2.2.0
 
-- **Local inference servers (Ollama / LM Studio):** Loopback OpenAI-compatible server integration with live model discovery, optional encrypted tokens, and request cancellation.
-- **Editor recovery & atomic saves:** Unsaved buffers survive workspace switches and normal restarts, backed by atomic writes, external disk-conflict prompts, and buffer-aware workspace search/replace.
-- **Collaboration protocol v2:** Deterministic room salt + PBKDF2→HKDF encryption with explicit version/password negotiation, canonical live-document shared files (64 KiB chunking + SHA-256 verification), cold-start `kalynt://` invite handling, live presence across reconnects, and durable signed ban management with Lift ban.
-- **IDE, LSP, debugging & runtime reliability:** Safe Monaco diff disposal, workspace-relative TS/JS discovery, manual-save-only Format on Save with clear Auto-save behavior, non-detaching multi-remote Git branch checkouts, JSON-RPC LSP notifications + pushed diagnostics, DAP `scopes(frameId)`, standalone `vscode-js-debug` adapter support, `rustup-init` installer fix, .NET 10+ `dotnet run --file`, Nim temp module naming, and full `TaskRunnerService` coverage in Stop all processes.
-- **Honest AI states & extension support:** Separate live vs. fallback provider catalogs, truncated-stream detection with preserved partial output, Workspace Review scope disclosure (`sampled` vs. `full`) and explicit canceled/partial/failed outcomes, contributed VS Code commands in the Command Palette, and contributed VS Code color themes with persistence and uninstall fallback.
+- **Cross-platform runtime & packaging fixes:**
+  - **Sandboxed preload reliability:** Fixed a crash on startup in sandboxed renderers caused by importing `node:crypto` in the preload bundle, now guarded with automated regression coverage.
+  - **macOS terminal & packaged inference fixes:** Fixed `node-pty` `spawn-helper` executable permissions on macOS (resolving `posix_spawnp failed`) and bundled nested `node-llama-cpp` dependencies (such as `slice-ansi`) in packaged builds across all platforms.
+  - **Offline TypeScript execution:** Standalone `.ts` files now execute directly with Node's native TypeScript type stripping (`>=22.6`) before falling back to `npx`, eliminating offline hangs.
+- **Native Rust Core & MCP support:**
+  - **Rust native core (`packages/native-core`):** Optional `kalynt-core` sidecar binary built and packaged across Linux, Windows, and macOS for fast workspace indexing and search.
+  - **Model Context Protocol (MCP) client:** Connect workspace-scoped stdio MCP servers via `.kalynt/mcp.json` directly into Kalynt's AI agent toolset.
+- **Security hardening & dependency modernization:**
+  - Upgraded to **Electron 42**, **Vite 7.3**, **ESLint 10**, **`electron-builder` 26**, **`simple-git` 4**, and **`electron-updater` 6.8**, eliminating all runtime npm audit vulnerabilities and Vite mixed static/dynamic chunk warnings.
+  - Resolved all 17 CodeQL static-analysis findings: replaced regex HTML stripping with a linear-time state-machine parser (`htmlToText.ts`), enforced strict `http:`/`https:` URL allowlisting on agent web fetches, removed `COMSPEC` environment lookups in binary resolution, replaced `extract-zip` with a traversal-safe zip extractor (`safeZip.ts`), and added strict environment filtering for `simple-git` v4.
+- **Community & contributor experience:** Added a welcoming [Contributing Guide](./CONTRIBUTING.md), [Support Guide](./.github/SUPPORT.md), [Pull Request template](./.github/PULL_REQUEST_TEMPLATE.md), and a [First-Session Feedback](https://github.com/hermes-lekkas/Kalynt/issues/new?template=first_session_feedback.md) issue template.
 
-See [CHANGELOG.md](./CHANGELOG.md) for the complete release history.
+See [CHANGELOG.md](./CHANGELOG.md) for the complete release history (including v2.1.0 collaboration protocol v2 and editor recovery).
 
 ### Upgrading from 2.0.0
 
@@ -138,11 +147,11 @@ Built-in TypeScript and JavaScript language support works out of the box. The fo
 
 | Platform | Artifacts | Verification Status |
 | --- | --- | --- |
-| **Linux (x86-64)** | `.AppImage`, `.deb` | End-to-end verified on Ubuntu across development and packaged builds (editor, Git, PTY terminal, Python/C/C++/Go debug fixtures, LSPs, local GGUF inference, and P2P collaboration). |
-| **Windows (x64)** | NSIS `.exe` | Built by CI (`windows-2022`) and covered by cross-platform unit, lint, and type-check CI jobs. Native installer, signing, and GUI runtime validation tracked separately from Linux checks. |
-| **macOS** | `.dmg`, `.zip` (+ `latest-mac.yml`) | Built by CI (`macos-latest`) including the Swift native helper (`packages/native-macos`), and covered by cross-platform unit, lint, and type-check CI jobs. Native Apple signing, notarization, and `MacUpdater` checks tracked separately. |
+| **Linux (x86-64)** | `.AppImage`, `.deb` | End-to-end verified on Ubuntu across development and packaged builds (editor, Git, PTY terminal, Python/C/C++/Go debug fixtures, LSPs, local GGUF inference, Rust core, and P2P collaboration). |
+| **Windows (x64)** | NSIS `.exe` (`Kalynt-Setup-2.2.0.exe`) | Built by CI (`windows-2022`) including Rust `kalynt-core.exe`, and covered by cross-platform unit, lint, and type-check CI jobs. Native installer signing tracked separately. |
+| **macOS** | `.dmg`, `.zip` (+ `latest-mac.yml`) | Built and UI/IPC smoke-tested on CI (`macos-latest` Apple Silicon) including the Swift native helper (`packages/native-macos`), Rust `kalynt-core`, and PTY terminal verification. Native Apple signing and notarization tracked separately. |
 
-**macOS updates:** In-app macOS auto-updates via `electron-updater` require a code-signed release `.zip` archive alongside the `.dmg`. Kalynt 2.1.0 builds both targets; users on unsigned or manual installs should download the latest `.dmg` directly from [GitHub Releases](https://github.com/hermes-lekkas/Kalynt/releases).
+**macOS updates:** In-app macOS auto-updates via `electron-updater` require a code-signed release `.zip` archive alongside the `.dmg`. Kalynt 2.2.0 builds both targets; users on unsigned or manual installs should download the latest `.dmg` directly from [GitHub Releases](https://github.com/hermes-lekkas/Kalynt/releases).
 
 Local GGUF models use GPU acceleration where `node-llama-cpp` supports it (CUDA, Vulkan, Metal) and fall back to CPU automatically.
 
@@ -152,26 +161,27 @@ Local GGUF models use GPU acceleration where `node-llama-cpp` supports it (CUDA,
 
 ```text
 kalynt/
-├── apps/desktop/              # Kalynt Desktop (Electron 40 + React 18 + TypeScript + Vite 7)
-│   ├── electron/              # Main process: IPC handlers, AI gateway, terminal/LSP/DAP, extensions
+├── apps/desktop/              # Kalynt Desktop (Electron 42 + React 18 + TypeScript + Vite 7)
+│   ├── electron/              # Main process: IPC handlers, AI gateway, MCP client, terminal/LSP/DAP, extensions
 │   ├── src/                   # Sandboxed renderer: UI, Monaco editor, Zustand stores, Yjs P2P services
 │   └── scripts/               # Build hooks (after-pack.cjs), test runner, Electron smoke suite
 ├── packages/
 │   ├── crdt/                  # Shared Yjs CRDT helpers
 │   ├── networking/            # P2P WebRTC connection layer
 │   ├── shared/                # Common types and utilities
+│   ├── native-core/           # Rust native sidecar (fast indexing/search)
 │   └── native-macos/          # Swift native helper (FSEvents, CoreML, memory trimming)
 ├── examples/test-extension/   # Sample VS Code extension for command palette verification
 └── website/                   # Static landing site builder
 ```
 
-Key stack: Electron 40, React 18, strict TypeScript 5.7, Vite 7, Monaco Editor, xterm.js, `node-pty`, Zustand, Yjs/y-webrtc, `node-llama-cpp`, IndexedDB, atomic JSON user-data files, and Electron `safeStorage`. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design.
+Key stack: Electron 42, React 18, strict TypeScript 5.7, Vite 7, ESLint 10, Monaco Editor, xterm.js, `node-pty`, Zustand, Yjs/y-webrtc, `node-llama-cpp`, Rust `kalynt-core`, IndexedDB, atomic JSON user-data files, and Electron `safeStorage`. See [ARCHITECTURE.md](./ARCHITECTURE.md) for the full design.
 
 ---
 
 ## Building from Source
 
-**Prerequisites:** Node.js `>= 22.12.0`, npm `>= 10`, Python `3.10+`, and a C++20-capable build toolchain (plus Swift 5.9+ on macOS for `packages/native-macos`).
+**Prerequisites:** Node.js `>= 22.12.0`, npm `>= 10`, Python `3.10+`, and a C++20-capable build toolchain (plus optional Rust/Cargo for `packages/native-core` and Swift 5.9+ on macOS for `packages/native-macos`).
 
 ```bash
 git clone https://github.com/hermes-lekkas/Kalynt.git
@@ -203,10 +213,19 @@ cd packages/native-macos && swift build -c release
 
 ---
 
-## Contributing, Community & License
+## Welcome Contributors & Community
 
-- **Contributing:** See [CONTRIBUTING.md](./CONTRIBUTING.md), [SECURITY.md](./SECURITY.md), [SECURITY_HYGIENE.md](./SECURITY_HYGIENE.md), and [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md).
-- **Community:** [GitHub Issues](https://github.com/hermes-lekkas/Kalynt/issues) · [GitHub Discussions](https://github.com/hermes-lekkas/Kalynt/discussions) · [r/Kalynt_IDE](https://reddit.com/r/Kalynt_IDE) · [YouTube](https://youtu.be/pV7THS2ZGls) · [Spotify Podcast](https://open.spotify.com/show/0Hm1TtyPtzpRkhGCZjaAbb)
+Whether you're reporting your first bug, improving a doc page, sharing how Kalynt worked on your machine, or opening a pull request — **you are warmly welcome here.**
+
+| Want to… | Start here |
+| --- | --- |
+| **Ask a question or share an idea** | [GitHub Discussions](https://github.com/hermes-lekkas/Kalynt/discussions) or [SUPPORT.md](./.github/SUPPORT.md) |
+| **Share your first-session experience** | [First-Session Feedback template](https://github.com/hermes-lekkas/Kalynt/issues/new?template=first_session_feedback.md) |
+| **Report a bug or request a feature** | [Open an issue](https://github.com/hermes-lekkas/Kalynt/issues/new/choose) |
+| **Make your first code or docs PR** | Read [CONTRIBUTING.md](./CONTRIBUTING.md) (includes local setup, test commands, and good first areas) |
+| **Report a security issue privately** | See [SECURITY.md](./SECURITY.md) and [SECURITY_HYGIENE.md](./SECURITY_HYGIENE.md) |
+
+- **Community channels:** [GitHub Discussions](https://github.com/hermes-lekkas/Kalynt/discussions) · [r/Kalynt_IDE](https://reddit.com/r/Kalynt_IDE) · [YouTube](https://youtu.be/pV7THS2ZGls) · [Spotify Podcast](https://open.spotify.com/show/0Hm1TtyPtzpRkhGCZjaAbb) · [Code of Conduct](./CODE_OF_CONDUCT.md)
 - **License:** Free and open-source software under the **GNU Affero General Public License v3.0 (AGPL-3.0-only)**. See [LICENSE](./LICENSE).
 
 Copyright © 2026 Hermes Lekkas (`hermeslekkasdev@gmail.com`).

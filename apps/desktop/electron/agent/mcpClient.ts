@@ -547,7 +547,7 @@ export class McpManager {
             await this.sendStdioRpc(conn, 'initialize', {
                 protocolVersion: MCP_PROTOCOL_VERSION,
                 capabilities: {},
-                clientInfo: { name: 'Kalynt', version: '2.1.0' }
+                clientInfo: { name: 'Kalynt', version: '2.2.0' }
             })
             this.sendStdioNotification(conn, 'notifications/initialized', {})
             const listRes = await this.sendStdioRpc(conn, 'tools/list', {}) as { tools?: Array<{ name?: string; description?: string; inputSchema?: unknown }> }
@@ -624,7 +624,7 @@ export class McpManager {
             await this.sendHttpRpc(conn, 'initialize', {
                 protocolVersion: MCP_PROTOCOL_VERSION,
                 capabilities: {},
-                clientInfo: { name: 'Kalynt', version: '2.1.0' }
+                clientInfo: { name: 'Kalynt', version: '2.2.0' }
             })
             const listRes = await this.sendHttpRpc(conn, 'tools/list', {}) as { tools?: Array<{ name?: string; description?: string; inputSchema?: unknown }> }
             conn.tools = (listRes?.tools ?? [])

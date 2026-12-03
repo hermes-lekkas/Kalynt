@@ -1,8 +1,11 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Ask a question
+  - name: GitHub Discussions (Questions, Ideas & Show and Tell)
+    url: https://github.com/hermes-lekkas/Kalynt/discussions
+    about: Ask questions, share workflows, or discuss ideas before opening an issue
+  - name: Community on Reddit (r/Kalynt_IDE)
     url: https://reddit.com/r/Kalynt_IDE
-    about: Please ask and answer questions on our Reddit community
-  - name: Security Vulnerability
-    url: https://github.com/Hermes-Lekkas/Kalynt/security/advisories/new
-    about: Please report security vulnerabilities here
+    about: Join the Kalynt community on Reddit
+  - name: Report a Security Vulnerability
+    url: https://github.com/hermes-lekkas/Kalynt/security/advisories/new
+    about: Privately report security issues (please do not open a public issue)

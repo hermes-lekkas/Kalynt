@@ -313,9 +313,15 @@ async function run() {
     })
     console.log(`SMOKE RESULT ${completed} passed; ${failures.length} failed: ${failures.join(', ')}`)
     clearTimeout(deadline)
+    const exitCode = failures.length ? 1 : 0
+    const cleanupAndExit = () => {
+        try { fs.rmSync(scratch, { recursive: true, force: true }) } catch { /* ignore */ }
+        app.exit(exitCode)
+    }
+    const quitGuard = setTimeout(cleanupAndExit, 5000)
     app.once('will-quit', () => {
-        fs.rmSync(scratch, { recursive: true, force: true })
-        app.exit(failures.length ? 1 : 0)
+        clearTimeout(quitGuard)
+        cleanupAndExit()
     })
     app.quit()
 }

@@ -20,7 +20,7 @@ What you expected to happen instead.
 
 **Environment**
 - OS: [e.g., Ubuntu 24.04 x86-64, Windows 11, macOS 15]
-- Kalynt Version (Settings → About): [e.g., 2.1.0]
+- Kalynt Version (Settings → About): [e.g., 2.2.0]
 - Installation Method: [e.g., .AppImage, .deb, .exe, .dmg, source build]
 - Node Version (if building from source): [e.g., 22.12.0+]
 - Model / Provider (if AI-related): [e.g., local GGUF, Ollama, Anthropic, OpenAI]
