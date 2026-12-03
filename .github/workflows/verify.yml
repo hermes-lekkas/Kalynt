@@ -56,9 +56,10 @@ jobs:
 
       - name: Exercise production Electron IPC on Windows with disposable data
         env:
+          NODE_OPTIONS: ''
           KALYNT_SMOKE_PYTHON: python
           KALYNT_SMOKE_SCREENSHOTS: ${{ runner.temp }}/kalynt-screenshots-windows
-        run: npm run test:smoke --workspace=apps/desktop -- --no-sandbox --disable-gpu
+        run: npm run test:smoke --workspace=apps/desktop -- --no-sandbox --disable-gpu --disable-software-rasterizer
 
       - name: Package Windows app without publishing
         working-directory: apps/desktop
@@ -66,9 +67,10 @@ jobs:
 
       - name: Verify packaged Windows bundles, Rust core and inference dependencies
         env:
+          NODE_OPTIONS: ''
           KALYNT_SMOKE_RESOURCES: ${{ github.workspace }}/apps/desktop/release/win-unpacked/resources
           KALYNT_SMOKE_PYTHON: python
-        run: npm run test:smoke --workspace=apps/desktop -- --no-sandbox --disable-gpu
+        run: npm run test:smoke --workspace=apps/desktop -- --no-sandbox --disable-gpu --disable-software-rasterizer
 
       - name: Upload Windows UI smoke screenshots
         if: always()

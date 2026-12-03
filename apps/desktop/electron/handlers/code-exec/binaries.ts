@@ -9,21 +9,12 @@ import fs from 'node:fs'
 import { spawn, execFileSync, type ChildProcess } from 'node:child_process'
 import treeKill from 'tree-kill'
 import { managedBinDirs, managedEnv, withManagedPath } from '../../services/runtimes/manifest'
+import { binaryManager } from '../../services/binary-manager'
 import { cmdCommandLine } from './cmd-escape'
 
-let cachedBinaryManager: { getBinaryPath(name: string): string | null } | null | undefined
-
 async function getBundledBinary(name: string): Promise<string | null> {
-    if (cachedBinaryManager === undefined) {
-        try {
-            const mod = await import('../../services/binary-manager')
-            cachedBinaryManager = mod.binaryManager ?? null
-        } catch {
-            cachedBinaryManager = null
-        }
-    }
     try {
-        return cachedBinaryManager?.getBinaryPath(name) ?? null
+        return binaryManager?.getBinaryPath(name) ?? null
     } catch {
         return null
     }
@@ -233,9 +224,8 @@ export async function resolvePythonExecutable(
  */
 export function wrapWindowsCommand(command: string, args: string[]): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
     if (isWindows && /\.(cmd|bat)$/i.test(command)) {
-        const comspec = process.env.COMSPEC && /cmd(\.exe)?$/i.test(process.env.COMSPEC) ? process.env.COMSPEC : 'cmd.exe'
         const line = cmdCommandLine(path.normalize(command), args)
-        return { command: comspec, args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
+        return { command: 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
     }
     return { command, args }
 }

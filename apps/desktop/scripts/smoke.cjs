@@ -286,18 +286,24 @@ async function run() {
         await window.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: ',', code: 'Comma', ctrlKey: ${!isMac}, metaKey: ${isMac}, bubbles: true })); void 0`)
         await delay(350)
         await snap('02-settings.png')
-        await window.webContents.executeJavaScript(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true })); void 0`)
-        await delay(200)
+        await window.webContents.executeJavaScript(`(() => {
+            const closeBtn = document.querySelector('[role="dialog"] button[aria-label*="close" i], [role="dialog"] button[title*="close" i]');
+            if (closeBtn) closeBtn.click();
+            else window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        })()`)
+        await delay(300)
         await window.webContents.executeJavaScript(`(async () => {
             const btn = Array.from(document.querySelectorAll('button')).find(el => /new workspace/i.test(el.textContent || ''));
             if (btn) btn.click();
-            await new Promise(r => setTimeout(r, 250));
-            const input = document.querySelector('[role="dialog"] input[type="text"], [role="dialog"] input:not([type])');
+            await new Promise(r => setTimeout(r, 300));
+            const dialogs = Array.from(document.querySelectorAll('[role="dialog"]'));
+            const topDialog = dialogs[dialogs.length - 1] || document;
+            const input = topDialog.querySelector('input[placeholder*="Payments" i], input[type="text"], input:not([type])');
             if (input) {
                 Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set.call(input, 'CI Smoke Space');
                 input.dispatchEvent(new Event('input', { bubbles: true }));
             }
-            const submit = Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => /create/i.test(b.textContent || ''));
+            const submit = Array.from(topDialog.querySelectorAll('button')).find(b => /create workspace/i.test(b.textContent || ''));
             if (submit) submit.click();
         })()`)
         await delay(700)

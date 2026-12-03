@@ -3,6 +3,8 @@
  */
 // main-process/terminal.ts
 import * as pty from 'node-pty'
+import fs from 'node:fs'
+import path from 'node:path'
 import type { BrowserWindow } from 'electron'
 import { EventEmitter } from 'node:events'
 import { ShellIntegrationService, type CommandRecord, type ShellIntegrationData } from './shellIntegration'
@@ -28,6 +30,27 @@ export interface KalyntTerminal extends pty.IPty {
         taskId?: string
         debugSessionId?: string
         projectType?: string
+    }
+}
+
+let spawnHelperChecked = false
+function ensurePtySpawnHelperExecutable(): void {
+    if (spawnHelperChecked || process.platform === 'win32') return
+    spawnHelperChecked = true
+    try {
+        const pkgPath = require.resolve('node-pty/package.json')
+        const ptyRoot = path.dirname(pkgPath).replace(/app\.asar([/\\])/, 'app.asar.unpacked$1')
+        const candidates = [
+            path.join(ptyRoot, 'build', 'Release', 'spawn-helper'),
+            path.join(ptyRoot, 'prebuilds', `${process.platform}-${process.arch}`, 'spawn-helper')
+        ]
+        for (const helper of candidates) {
+            if (fs.existsSync(helper)) {
+                try { fs.chmodSync(helper, 0o755) } catch { /* ignore read-only locations */ }
+            }
+        }
+    } catch {
+        // Ignore if node-pty package path cannot be resolved in test mocks.
     }
 }
 
@@ -121,6 +144,7 @@ export class TerminalService extends EventEmitter {
 
             let ptyProcess: KalyntTerminal
             try {
+                ensurePtySpawnHelperExecutable()
                 ptyProcess = pty.spawn(shell, integrationSpawn.args, {
                     name: 'xterm-256color',
                     cols,

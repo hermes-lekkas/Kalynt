@@ -61,8 +61,8 @@ exports.default = async function afterPack(context) {
             const alt = path.relative(repoRootModules, dir)
             if (!alt.startsWith('..')) relative = alt
         }
-        // extraResources already copied these two (with the native binaries).
-        if (relative === ENGINE || relative.startsWith(`${ENGINE}${path.sep}`) || relative.startsWith(`@node-llama-cpp${path.sep}`)) continue
+        // extraResources already copied node-llama-cpp itself (without nested node_modules) and @node-llama-cpp/*
+        if (relative === ENGINE || relative.startsWith(`@node-llama-cpp${path.sep}`)) continue
         if (relative.startsWith('..')) {
             const marker = `${path.sep}node_modules${path.sep}`
             const idx = dir.lastIndexOf(marker)
@@ -71,10 +71,29 @@ exports.default = async function afterPack(context) {
         }
         const dest = path.join(target, relative)
         if (fs.existsSync(dest)) continue
+        fs.mkdirSync(path.dirname(dest), { recursive: true })
         fs.cpSync(dir, dest, { recursive: true, dereference: true })
         copied++
     }
     console.log(`  • after-pack      copied ${copied} ${ENGINE} dependencies into resources/node_modules`)
+
+    // Ensure node-pty's macOS/Linux spawn-helper retains executable permissions after unpacking.
+    if (context.electronPlatformName !== 'win32') {
+        const unpackedPty = path.join(context.packager.getResourcesDir(context.appOutDir), 'app.asar.unpacked', 'node_modules', 'node-pty')
+        if (fs.existsSync(unpackedPty)) {
+            const stack = [unpackedPty]
+            while (stack.length) {
+                const cur = stack.pop()
+                for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+                    const full = path.join(cur, entry.name)
+                    if (entry.isDirectory()) stack.push(full)
+                    else if (entry.name === 'spawn-helper') {
+                        try { fs.chmodSync(full, 0o755) } catch { /* ignore */ }
+                    }
+                }
+            }
+        }
+    }
 
     // Bundle the compiled Rust native-core daemon into resources/bin/ when built.
     const isWin = context.electronPlatformName === 'win32'

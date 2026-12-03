@@ -51,6 +51,8 @@ const { outputFiles } = await build({
                         contents: `
                             export const applyExtensionTheme = async () => {};
                             export const clearExtensionTheme = () => {};
+                            export const ensureExtensionThemeWatchers = () => {};
+                            export const restoreBuiltinTheme = () => {};
                             export const syncActiveExtensionTheme = async () => {};
                             export const restoreExtensionTheme = async () => {};
                             export default {};

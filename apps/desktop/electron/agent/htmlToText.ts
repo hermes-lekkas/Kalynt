@@ -21,43 +21,151 @@ export function decodeEntities(text: string): string {
     })
 }
 
-/** Elements whose content is never useful to read (keeps <form> containers so content inside forms is preserved). */
-const DROP = /<(script|style|noscript|svg|template|iframe|canvas|select|textarea|button)\b[\s\S]*?<\/\1>/gi
-const DROP_VOID = /<input\b[^>]*>/gi
-/** Page chrome, removed only when there is a <main> or <article> to fall back on. */
-const CHROME = /<(nav|header|footer|aside)\b[\s\S]*?<\/\1>/gi
+const DROP_BLOCK_TAGS = new Set([
+    'script', 'style', 'noscript', 'svg', 'template', 'iframe', 'canvas', 'select', 'textarea', 'button'
+])
+const DROP_VOID_TAGS = new Set(['input'])
+const CHROME_TAGS = new Set(['nav', 'header', 'footer', 'aside'])
 
-function absolutize(href: string, base: string): string {
-    try { return new URL(href, base).toString() } catch { return href }
+/** Linear-time scanner that removes HTML comments without multi-character regex replacement. */
+function stripHtmlComments(html: string): string {
+    let out = ''
+    let idx = 0
+    while (idx < html.length) {
+        const start = html.indexOf('<!--', idx)
+        if (start === -1) {
+            out += html.slice(idx)
+            break
+        }
+        out += html.slice(idx, start)
+        const end = html.indexOf('-->', start + 4)
+        if (end === -1) break
+        idx = end + 3
+    }
+    return out
+}
+
+/** Linear-time scanner that drops full `<tag>...</tag>` blocks for the given lowercase tag set. */
+function stripTagBlocks(html: string, blockTags: ReadonlySet<string>, voidTags?: ReadonlySet<string>): string {
+    const lower = html.toLowerCase()
+    let out = ''
+    let idx = 0
+    while (idx < html.length) {
+        const lt = html.indexOf('<', idx)
+        if (lt === -1) {
+            out += html.slice(idx)
+            break
+        }
+        out += html.slice(idx, lt)
+        const gt = html.indexOf('>', lt + 1)
+        if (gt === -1) break
+
+        let nameStart = lt + 1
+        while (nameStart < gt && /\s/.test(html[nameStart])) nameStart++
+        let nameEnd = nameStart
+        while (nameEnd < gt && /[a-z0-9-]/i.test(html[nameEnd])) nameEnd++
+        const tag = lower.slice(nameStart, nameEnd)
+
+        if (voidTags?.has(tag)) {
+            idx = gt + 1
+            continue
+        }
+        if (blockTags.has(tag)) {
+            const closeMarker = `</${tag}`
+            let closePos = lower.indexOf(closeMarker, gt + 1)
+            let closeEnd = -1
+            while (closePos !== -1) {
+                const afterName = closePos + closeMarker.length
+                const ch = lower[afterName]
+                if (!ch || ch === '>' || /\s/.test(ch)) {
+                    const endGt = html.indexOf('>', afterName)
+                    if (endGt !== -1) closeEnd = endGt + 1
+                    break
+                }
+                closePos = lower.indexOf(closeMarker, closePos + 1)
+            }
+            if (closeEnd === -1) break
+            idx = closeEnd
+            continue
+        }
+
+        out += html.slice(lt, gt + 1)
+        idx = gt + 1
+    }
+    return out
+}
+
+/** Linear-time state-machine HTML tag stripper (immune to nested tag reconstruction and ReDoS). */
+export function stripHtmlTags(input: string): string {
+    let out = ''
+    let inTag = false
+    let quote: string | null = null
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i]
+        if (!inTag) {
+            if (ch === '<') {
+                inTag = true
+                quote = null
+            } else if (ch !== '>') {
+                out += ch
+            }
+        } else if (quote) {
+            if (ch === quote) quote = null
+        } else if (ch === '"' || ch === "'") {
+            quote = ch
+        } else if (ch === '>') {
+            inTag = false
+        }
+    }
+    return out
+}
+
+/** Allowlist only http: and https: URLs after resolving against baseUrl. */
+function safeHttpHref(rawHref: string, baseUrl: string): string | null {
+    const trimmed = decodeEntities(rawHref).trim()
+    if (!trimmed || trimmed.startsWith('#')) return null
+    try {
+        const resolved = new URL(trimmed, baseUrl)
+        if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null
+        return resolved.toString()
+    } catch {
+        return null
+    }
 }
 
 export function htmlToText(html: string, baseUrl: string): { title: string; text: string } {
-    const title = decodeEntities((/<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? '').replace(/\s+/g, ' ').trim())
-    let body = html.replace(/<!--[\s\S]*?-->/g, '').replace(DROP, '').replace(DROP_VOID, '')
+    const rawTitle = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)?.[1] ?? ''
+    const title = decodeEntities(stripHtmlTags(rawTitle).replace(/\s+/g, ' ').trim())
+
+    let body = stripTagBlocks(stripHtmlComments(html), DROP_BLOCK_TAGS, DROP_VOID_TAGS)
     const main = /<main\b[^>]*>([\s\S]*?)<\/main>/i.exec(body)
         ?? /<article\b[^>]*>([\s\S]*?)<\/article>/i.exec(body)
-    body = main ? main[1] : (/<body[^>]*>([\s\S]*)<\/body>/i.exec(body)?.[1] ?? body).replace(CHROME, '')
+    body = main
+        ? main[1]
+        : stripTagBlocks(/<body[^>]*>([\s\S]*)<\/body>/i.exec(body)?.[1] ?? body, CHROME_TAGS)
 
     // Code blocks first, so their whitespace survives.
     const codeBlocks: string[] = []
     body = body.replace(/<pre[^>]*>([\s\S]*?)<\/pre>/gi, (_m, inner: string) => {
-        codeBlocks.push(decodeEntities(inner.replace(/<[^>]+>/g, '')).replace(/\n+$/, ''))
+        codeBlocks.push(decodeEntities(stripHtmlTags(inner)).replace(/\n+$/, ''))
         return `\n\u0000CODE${codeBlocks.length - 1}\u0000\n`
     })
 
     body = body
-        .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, level: string, inner: string) => `\n\n${'#'.repeat(Number(level))} ${inner.replace(/<[^>]+>/g, '').trim()}\n\n`)
+        .replace(/<h([1-6])[^>]*>([\s\S]*?)<\/h\1>/gi, (_m, level: string, inner: string) => `\n\n${'#'.repeat(Number(level))} ${stripHtmlTags(inner).trim()}\n\n`)
         .replace(/<a\b[^>]*href=["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
-            const text = inner.replace(/<[^>]+>/g, '').trim()
-            if (!text || href.startsWith('#') || href.startsWith('javascript:')) return text
-            return `[${text}](${absolutize(decodeEntities(href), baseUrl)})`
+            const text = stripHtmlTags(inner).trim()
+            if (!text) return ''
+            const safeUrl = safeHttpHref(href, baseUrl)
+            return safeUrl ? `[${text}](${safeUrl})` : text
         })
-        .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => '`' + inner.replace(/<[^>]+>/g, '') + '`')
+        .replace(/<code[^>]*>([\s\S]*?)<\/code>/gi, (_m, inner: string) => '`' + stripHtmlTags(inner) + '`')
         .replace(/<li[^>]*>/gi, '\n- ')
         .replace(/<\/(p|div|section|ul|ol|table|tr|blockquote|li|dd|dt)>/gi, '\n')
         .replace(/<(br|hr)\s*\/?>/gi, '\n')
         .replace(/<t[dh][^>]*>/gi, ' | ')
-        .replace(/<[^>]+>/g, '')
+
+    body = stripHtmlTags(body)
 
     let text = decodeEntities(body)
         .replace(/[ \t\f\v\u00a0]+/g, ' ')

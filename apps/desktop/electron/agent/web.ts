@@ -11,7 +11,7 @@ import https from 'node:https'
 import { isIP } from 'node:net'
 import zlib from 'node:zlib'
 import type { IpcMain } from 'electron'
-import { htmlToText, decodeEntities } from './htmlToText'
+import { htmlToText, decodeEntities, stripHtmlTags } from './htmlToText'
 import { resolveApprovedUrl, resolvePublicUrl, type ResolvedPublicHost } from './netGuard'
 
 const USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0 Safari/537.36 Kalynt'
@@ -176,7 +176,7 @@ export interface SearchResult {
     snippet: string
 }
 
-const stripTags = (html: string) => decodeEntities(html.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim()
+const stripTags = (html: string) => decodeEntities(stripHtmlTags(html)).replace(/\s+/g, ' ').trim()
 
 /** DuckDuckGo lite: result links carry the target in a `uddg` parameter. */
 function parseDuckDuckGo(html: string): SearchResult[] {

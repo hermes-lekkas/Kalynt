@@ -14,9 +14,19 @@ const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kalynt-lsp-test-'))
 after(() => fs.rm(root, { recursive: true, force: true }))
 
 let bundleCounter = 0
-async function loadTs(relPath, extraPlugins = [], external = ['electron', 'node-pty']) {
+async function loadTs(relPath, extraPlugins = [], external = ['node-pty']) {
     const entry = fileURLToPath(new URL(relPath, import.meta.url))
     const outFile = path.join(root, `bundle-${++bundleCounter}.cjs`)
+    globalThis.__KALYNT_TEST_ROOT = root
+    const electronMock = {
+        name: 'mock-electron',
+        setup(b) {
+            b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
+            b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
+                contents: 'export const app = { isPackaged: false, getAppPath: () => globalThis.__KALYNT_TEST_ROOT, getPath: () => globalThis.__KALYNT_TEST_ROOT };'
+            }))
+        }
+    }
     await build({
         entryPoints: [entry],
         bundle: true,
@@ -24,7 +34,7 @@ async function loadTs(relPath, extraPlugins = [], external = ['electron', 'node-
         platform: 'node',
         format: 'cjs',
         external,
-        plugins: extraPlugins
+        plugins: [electronMock, ...extraPlugins]
     })
     return require(outFile)
 }

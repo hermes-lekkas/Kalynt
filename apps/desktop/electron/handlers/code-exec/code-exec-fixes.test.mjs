@@ -26,10 +26,11 @@ async function loadTs(relPath) {
         plugins: [{
             name: 'mock-electron',
             setup(b) {
+                globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
                 b.onLoad({ filter: /.*/, namespace: 'mock' }, () => ({
                     contents: `
-                        export const app = { isPackaged: false, getAppPath: () => ${JSON.stringify(root)}, getPath: () => ${JSON.stringify(root)} };
+                        export const app = { isPackaged: false, getAppPath: () => globalThis.__KALYNT_TEST_ROOT, getPath: () => globalThis.__KALYNT_TEST_ROOT };
                         export const shell = { openExternal: async () => {} };
                     `
                 }))
