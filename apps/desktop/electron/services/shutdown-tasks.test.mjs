@@ -41,7 +41,7 @@ async function loadShutdownBundle() {
         outfile: outFile,
         platform: 'node',
         format: 'cjs',
-        external: ['node-pty', 'node-llama-cpp', '@node-llama-cpp/*'],
+        external: ['node-pty', 'node-llama-cpp', '@node-llama-cpp/*', 'fsevents', '*.node'],
         plugins: [{
             name: 'mock-electron-for-shutdown',
             setup(b) {

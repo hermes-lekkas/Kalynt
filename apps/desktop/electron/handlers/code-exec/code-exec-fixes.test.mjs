@@ -262,11 +262,12 @@ test('TypeScript execution prefers native Node type stripping (>=22.6) before np
     assert.equal(plan22.run.command, '/usr/bin/node')
     assert.deepEqual(plan22.run.args, ['--experimental-strip-types', script])
 
-    // 3. Older Node (<22.6) falls back to npx tsx
+    // 3. Older Node (<22.6) falls back to npx tsx (wrapped via cmd.exe on Windows)
     const plan20 = await planRun('typescript', script, buildDir, null, 'ts3', {
         findBinary: async (name) => (name === 'node' ? '/usr/bin/node' : null),
         detectNodeVersion: async () => '20.19.0'
     })
-    assert.match(plan20.run.command, /npx/)
-    assert.ok(plan20.run.args.includes('tsx'))
+    const cmdLine20 = [plan20.run.command, ...plan20.run.args].join(' ')
+    assert.match(cmdLine20, /npx/i)
+    assert.match(cmdLine20, /tsx/)
 })

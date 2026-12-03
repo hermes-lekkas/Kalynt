@@ -20,16 +20,17 @@
         "electron:build:secure": "npm run electron:build:secure --workspace=apps/desktop",
         "electron:build": "npm run electron:build --workspace=apps/desktop",
         "test": "npm run test --workspaces --if-present",
-        "lint": "eslint . --ext .ts,.tsx"
+        "lint": "eslint ."
     },
     "devDependencies": {
+        "@eslint/js": "^10.0.1",
         "@types/node": "^20.10.0",
-        "@typescript-eslint/eslint-plugin": "^8.53.0",
-        "@typescript-eslint/parser": "^8.53.0",
+        "@typescript-eslint/eslint-plugin": "^8.74.0",
+        "@typescript-eslint/parser": "^8.74.0",
         "electron": "^40.6.1",
-        "eslint": "^8.57.1",
-        "eslint-plugin-react-hooks": "^7.0.1",
-        "eslint-plugin-security": "^2.1.1",
+        "eslint": "^10.16.0",
+        "eslint-plugin-react-hooks": "^7.1.1",
+        "eslint-plugin-security": "^4.2.1",
         "typescript": "5.7.3"
     },
     "engines": {

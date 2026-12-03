@@ -97,8 +97,8 @@ rl.on('line', (line) => {
         assert.equal(blocked.ok, false)
     } finally {
         mgr.dispose()
-        fs.rmSync(workspace, { recursive: true, force: true })
-        fs.rmSync(userData, { recursive: true, force: true })
+        fs.rmSync(workspace, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+        fs.rmSync(userData, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
         cleanup()
     }
 })

@@ -9,11 +9,11 @@
 import path from 'node:path'
 import fs from 'node:fs'
 import { spawn } from 'node:child_process'
-import simpleGit, { type SimpleGit } from 'simple-git'
+import { simpleGit, type SimpleGit } from 'simple-git'
 import { readSecret } from './safeStorage'
 import { validatePath } from '../utils/pathValidator'
 
-const GUARDED_GIT_ENV_PATTERN = /^(GIT_CONFIG_|GIT_SSH|GIT_ASKPASS|GIT_EXEC_PATH|GIT_TEMPLATE_DIR|GIT_EXTERNAL_DIFF|GIT_PROXY_COMMAND|GIT_SEQUENCE_EDITOR|GIT_EDITOR|SSH_ASKPASS|LD_PRELOAD|DYLD_)/i
+const GUARDED_GIT_ENV_PATTERN = /^(GIT_|SSH_ASKPASS|PAGER|EDITOR|VISUAL|LD_PRELOAD|DYLD_)/i
 function isGuardedEnvKey(key: string): boolean {
     return GUARDED_GIT_ENV_PATTERN.test(key)
 }
