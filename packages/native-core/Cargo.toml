@@ -23,7 +23,7 @@ argon2 = { version = "0.5", features = ["zeroize"] }
 base64 = "0.22"
 blake3 = { version = "1", features = ["pure", "zeroize"] }
 getrandom = "0.2"
-hkdf = "0.12"
+hkdf = "0.13"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.10"
