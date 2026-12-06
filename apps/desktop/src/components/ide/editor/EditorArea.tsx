@@ -14,9 +14,11 @@ import { EditorTabs } from './EditorTabs'
 import { Breadcrumbs } from './Breadcrumbs'
 import { EditorToolbar } from './EditorToolbar'
 import { EditorEmpty } from './EditorEmpty'
+import { INLINE_EDIT_EVENT } from './inlineEditUtils'
 import { dirName, relativePath } from '../languages'
 
 const CodeEditor = lazy(() => import('./CodeEditor'))
+const InlineEditBar = lazy(() => import('./InlineEditBar').then(m => ({ default: m.InlineEditBar })))
 
 export type EditorPaneId = 'primary' | 'secondary'
 
@@ -60,12 +62,27 @@ export function EditorArea({
 
     const [dragRatio, setDragRatio] = useState<number | null>(null)
     const [width, setWidth] = useState(0)
+    const [inlineEditOpen, setInlineEditOpen] = useState(false)
+    const [activeEditorInst, setActiveEditorInst] = useState<MonacoEditor.IStandaloneCodeEditor | null>(null)
     const panesRef = useRef<HTMLDivElement>(null)
     const secondaryPicker = useMenuAnchor()
 
     const active = files.activeFile
     // Allow splitting even with 1 file open (same file side-by-side).
     const showSplit = splitEditor && !!active
+
+    useEffect(() => {
+        const onInlineEdit = () => {
+            if (!canEdit || !files.activeFile) return
+            setInlineEditOpen(true)
+        }
+        window.addEventListener(INLINE_EDIT_EVENT, onInlineEdit)
+        return () => window.removeEventListener(INLINE_EDIT_EVENT, onInlineEdit)
+    }, [canEdit, files.activeFile])
+
+    useEffect(() => {
+        setInlineEditOpen(false)
+    }, [files.activePath])
 
     // Keep the secondary pane pointed at a valid open file, permitting same-file splits.
     useEffect(() => {
@@ -119,6 +136,7 @@ export function EditorArea({
         <Suspense fallback={<div className="editor-pane__loading"><Spinner label="Loading editor" /></div>}>
             <CodeEditor
                 file={file}
+                folder={folder}
                 readOnly={!canEdit}
                 isFocused={!secondary || focusedPane === pane}
                 breakpoints={runner.breakpoints.get(file.path) ?? []}
@@ -126,7 +144,7 @@ export function EditorArea({
                 onChange={files.updateContent}
                 onToggleBreakpoint={runner.toggleBreakpoint}
                 onRevealed={files.clearReveal}
-                onActivate={ed => onActivateEditor(ed, pane, file.path)}
+                onActivate={ed => { setActiveEditorInst(ed); onActivateEditor(ed, pane, file.path) }}
                 onFocusPane={() => onFocusPane(pane)}
             />
         </Suspense>
@@ -138,6 +156,18 @@ export function EditorArea({
     return (
         <section className="editor-area" aria-label="Editor">
             <div className="editor-area__panes" ref={panesRef}>
+                {inlineEditOpen && (
+                    <Suspense fallback={null}>
+                        <InlineEditBar
+                            open={inlineEditOpen}
+                            editor={activeEditorInst}
+                            filePath={(focusedPane === 'secondary' && secondary ? secondary : active).path}
+                            language={(focusedPane === 'secondary' && secondary ? secondary : active).language}
+                            canEdit={canEdit}
+                            onClose={() => setInlineEditOpen(false)}
+                        />
+                    </Suspense>
+                )}
                 <div
                     className={`editor-pane ${secondary && primaryFocused ? 'is-focused' : ''}`}
                     style={secondary ? { flex: `0 0 ${liveRatio * 100}%` } : undefined}

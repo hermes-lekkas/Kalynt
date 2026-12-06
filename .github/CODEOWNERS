@@ -1,0 +1,13 @@
+# Require maintainer review on all security-critical, cryptographic, build, and CI paths.
+/.github/ @Hermes-Lekkas
+/packages/native-core/ @Hermes-Lekkas
+/packages/native-macos/ @Hermes-Lekkas
+/apps/desktop/electron/ @Hermes-Lekkas
+/apps/desktop/scripts/ @Hermes-Lekkas
+/apps/desktop/build/ @Hermes-Lekkas
+/apps/desktop/package.json @Hermes-Lekkas
+/package.json @Hermes-Lekkas
+/package-lock.json @Hermes-Lekkas
+/SECURITY.md @Hermes-Lekkas
+/index.html @Hermes-Lekkas
+/website/ @Hermes-Lekkas

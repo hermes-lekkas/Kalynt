@@ -8,7 +8,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import { StringDecoder } from 'node:string_decoder'
 import type { Task, TaskExecution } from '../../src/types/tasks'
 import { createProblemStreamMatcher, getAllTasks, resolveMatcher, substituteVariables } from './build-tasks'
-import { killProcessTree, wrapWindowsCommand } from './code-exec/binaries'
+import { enhancedPath, killProcessTree, readEnvPath, setEnvPath, wrapWindowsCommand } from './code-exec/binaries'
 import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { sendToWindow } from '../utils/window'
 import { validatePath } from '../utils/pathValidator'
@@ -49,17 +49,18 @@ function executeTask(task: Task, workspacePath: string, getWindow: () => Browser
     if (task.type === 'npm') {
         ({ command, args, windowsVerbatimArguments } = wrapWindowsCommand(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['run', task.command, ...args]))
         useShell = false
+    } else if (!useShell) {
+        ({ command, args, windowsVerbatimArguments } = wrapWindowsCommand(command, args))
     }
 
     const cwd = task.options?.cwd ? validatePath(workspacePath, sub(task.options.cwd)) : workspacePath
-    const basePath = task.options?.env?.PATH ?? process.env.PATH ?? ''
-    const env: NodeJS.ProcessEnv = {
+    const basePath = readEnvPath(task.options?.env) || enhancedPath()
+    const env: NodeJS.ProcessEnv = setEnvPath({
         ...process.env,
         ...managedEnv(),
         ...task.options?.env,
-        PATH: withManagedPath(basePath),
         FORCE_COLOR: '1'
-    }
+    }, withManagedPath(basePath))
 
     send('build:output', { taskId, type: 'start', data: `\x1b[1m> ${task.label}\x1b[0m\n` })
 

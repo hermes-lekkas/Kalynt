@@ -3,22 +3,18 @@
  */
 import { useEffect, useRef, useState, useCallback } from 'react'
 import * as Y from 'yjs'
-import { IndexeddbPersistence } from 'y-indexeddb'
+import { openRoomPersistence, type RoomPersistence } from '../services/roomPersistence'
 import { WebrtcProvider } from 'y-webrtc'
 import { memberSyncService } from '../services/memberSyncService'
 import { useMemberStore } from '../stores/memberStore'
 import { p2pService, normalizeRoomId, type RoomAuthInfo } from '../services/p2pService'
-import { getRoomPassword } from '../services/roomPasswordStore'
+import { roomOwner } from '../services/secureRoomId'
 import { encryptionService } from '../services/encryptionService'
-import {
-    initializeRoomEncryption,
-    disableRoomEncryption,
-    isRoomEncryptionReady
-} from '../services/encryptedProvider'
+import { disableRoomEncryption } from '../services/encryptedProvider'
 
 // Store for Yjs documents per normalized space ID
 const documents = new Map<string, Y.Doc>()
-const persistences = new Map<string, IndexeddbPersistence>()
+const persistences = new Map<string, RoomPersistence>()
 // Reference counting for cleanup
 const refCounts = new Map<string, number>()
 
@@ -43,7 +39,7 @@ export function getSpaceDocument(spaceId: string): Y.Doc {
         documents.set(key, doc)
 
         try {
-            const persistence = new IndexeddbPersistence(`kalynt-${key}`, doc)
+            const persistence = openRoomPersistence(`kalynt-${key}`, doc)
             persistences.set(key, persistence)
 
             const onError = (error: unknown) => {
@@ -75,14 +71,14 @@ export function getSpaceDocument(spaceId: string): Y.Doc {
 /**
  * Connect a space to P2P network with optional encryption
  */
-export function connectSpace(spaceId: string, password?: string): WebrtcProvider {
+export function connectSpace(spaceId: string, password?: string): WebrtcProvider | null {
+    if (!roomOwner(spaceId)) return null
     const key = normalizeRoomId(spaceId)
-    let provider = p2pService.getProvider(key)
+    const provider = p2pService.getProvider(key)
 
     if (!provider || password !== undefined) {
         const doc = getSpaceDocument(key)
-        provider = p2pService.connect(key, doc, password) as WebrtcProvider
-        console.log(`[P2P] Connected to space ${key} via p2pService`)
+        return p2pService.connect(key, doc, password)
     }
 
     return provider
@@ -171,7 +167,7 @@ export function useYDoc(spaceId: string | null) {
     const [provider, setProvider] = useState<WebrtcProvider | null>(null)
     const [synced, setSynced] = useState(false)
     const [peerCount, setPeerCount] = useState(() => (spaceId ? p2pService.getPeerCount(spaceId) : 0))
-    const [encrypted, setEncrypted] = useState(() => (spaceId ? encryptionService.hasRoomKey(spaceId) : false))
+    const [encrypted, setEncrypted] = useState(() => (spaceId ? p2pService.getRoomAuthInfo(spaceId).status === 'authenticated' : false))
     const [authInfo, setAuthInfo] = useState<RoomAuthInfo>(() =>
         spaceId ? p2pService.getRoomAuthInfo(spaceId) : DEFAULT_AUTH_INFO
     )
@@ -180,7 +176,7 @@ export function useYDoc(spaceId: string | null) {
         spaceKey: string
         provider: WebrtcProvider | null
         peerListener: (() => void) | null
-        persistence: IndexeddbPersistence | null
+        persistence: RoomPersistence | null
         persistenceSyncListener: (() => void) | null
     } | null>(null)
 
@@ -202,7 +198,7 @@ export function useYDoc(spaceId: string | null) {
         // Seed immediate presence, encryption, and auth state on mount before async password lookup completes.
         setPeerCount(p2pService.getPeerCount(normalizedSpaceId))
         setAuthInfo(p2pService.getRoomAuthInfo(normalizedSpaceId))
-        setEncrypted(encryptionService.hasRoomKey(normalizedSpaceId))
+        setEncrypted(p2pService.getRoomAuthInfo(normalizedSpaceId).status === 'authenticated')
 
         setupInstanceRef.current = {
             spaceKey: normalizedSpaceId,
@@ -265,11 +261,19 @@ export function useYDoc(spaceId: string | null) {
             updatePeers(nextProvider)
         }
 
-        const unsubKeyChange = encryptionService.onKeyChange((changedRoomId, hasKey) => {
-            if (!cancelled && normalizeRoomId(changedRoomId) === normalizedSpaceId) {
-                setEncrypted(hasKey)
+        const updateMembership = (auth: RoomAuthInfo) => {
+            if (cancelled) return
+            setAuthInfo(auth)
+            const admitted = auth.status === 'authenticated' && Boolean(roomOwner(normalizedSpaceId))
+            setEncrypted(admitted)
+            const provider = p2pService.getProvider(normalizedSpaceId)
+            if (admitted && provider) {
+                const member = useMemberStore.getState()
+                void memberSyncService.initializeSpace(normalizedSpaceId, getSpaceDocument(normalizedSpaceId),
+                    provider.awareness, member.userId, member.displayName)
+                    .catch(error => console.error('[Members] Could not initialize secure membership', error))
             }
-        })
+        }
 
         const unsubRoom = p2pService.addRoomListener(normalizedSpaceId, {
             onProvider: (nextProvider) => {
@@ -278,9 +282,7 @@ export function useYDoc(spaceId: string | null) {
             onPeers: (peers) => {
                 if (!cancelled) setPeerCount(peers.length)
             },
-            onAuthChange: (nextAuth) => {
-                if (!cancelled) setAuthInfo(nextAuth)
-            }
+            onAuthChange: updateMembership
         })
 
         // If a provider is already live for this room, bind it immediately on mount
@@ -293,49 +295,11 @@ export function useYDoc(spaceId: string | null) {
             refSpace(normalizedSpaceId)
             didRef = true
 
-            const passwordValue = (await getRoomPassword(normalizedSpaceId)) ?? undefined
-            if (cancelled) return
-
             const ydoc = getSpaceDocument(normalizedSpaceId)
-            const yprovider = connectSpace(normalizedSpaceId, passwordValue)
-
+            const yprovider = connectSpace(normalizedSpaceId)
             setDoc(ydoc)
-            if (yprovider) {
-                bindProvider(yprovider)
-            }
-
-            // Derive deterministic room encryption + integrity keys before starting member sync
-            // so encrypted moderation and chat are immediately ready without salt divergence.
-            if (passwordValue) {
-                try {
-                    if (!isRoomEncryptionReady(normalizedSpaceId)) {
-                        await initializeRoomEncryption(normalizedSpaceId, passwordValue)
-                    }
-                    if (!cancelled) {
-                        setEncrypted(true)
-                        console.log(`[CRDT] Encryption initialized for space ${normalizedSpaceId}`)
-                    }
-                } catch (e) {
-                    console.error('[CRDT] Failed to initialize encryption:', e)
-                }
-            } else {
-                setEncrypted(encryptionService.hasRoomKey(normalizedSpaceId))
-            }
-
-            if (cancelled) return
-
-            const liveProvider = p2pService.getProvider(normalizedSpaceId) || yprovider
-            if (liveProvider) {
-                const { userId: memberUserId, displayName: memberDisplayName } = useMemberStore.getState()
-                void memberSyncService.initializeSpace(
-                    normalizedSpaceId,
-                    ydoc,
-                    liveProvider.awareness,
-                    memberUserId,
-                    memberDisplayName
-                )
-                console.log(`[Members] Initialized P2P sync for space ${normalizedSpaceId}`)
-            }
+            if (yprovider) bindProvider(yprovider)
+            updateMembership(p2pService.getRoomAuthInfo(normalizedSpaceId))
 
             const persistence = persistences.get(normalizedSpaceId)
             if (persistence) {
@@ -362,7 +326,6 @@ export function useYDoc(spaceId: string | null) {
 
         return () => {
             cancelled = true
-            unsubKeyChange()
             unsubRoom()
             detachProviderAwareness()
 

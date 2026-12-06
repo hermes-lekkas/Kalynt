@@ -7,7 +7,9 @@
     display: flex;
     flex-direction: column;
     height: 100%;
-    background: var(--surface);
+    background-color: var(--surface);
+    background-image: var(--ambient-mesh);
+    background-attachment: fixed;
 }
 
 .app__body {
@@ -37,14 +39,21 @@
     min-width: 0;
     overflow: hidden;
     padding: 0 var(--sp-4) 0 var(--sp-5);
-    background: var(--surface);
-    border-bottom: 1px solid var(--line);
+    background: var(--glass-chrome);
+    backdrop-filter: var(--glass-blur-sm);
+    -webkit-backdrop-filter: var(--glass-blur-sm);
+    border-bottom: 1px solid var(--glass-border);
+    box-shadow: var(--rim-subtle);
     flex-shrink: 0;
 }
 
-/* macOS draws its traffic lights over the top-left corner. */
+/* macOS draws its traffic lights over the top-left corner except in native fullscreen. */
 .titlebar--darwin {
     padding-left: 80px;
+}
+
+.titlebar--darwin.titlebar--fullscreen {
+    padding-left: var(--sp-5);
 }
 
 .titlebar--win32 {
@@ -145,14 +154,16 @@
     height: 26px;
     padding: 0 var(--sp-3) 0 var(--sp-4);
     border-radius: var(--r-2);
-    background: var(--bg);
-    border: 1px solid var(--line);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--rim-subtle);
     color: var(--text-3);
     font-size: var(--fs-sm);
-    transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
+    transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
 }
 
 .titlebar__search:hover {
+    background: var(--glass-card-hover);
     border-color: var(--line-strong);
     color: var(--text-2);
 }
@@ -459,6 +470,8 @@
 }
 
 .toast {
+    position: relative;
+    overflow: hidden;
     display: flex;
     align-items: flex-start;
     gap: var(--sp-4);
@@ -467,11 +480,28 @@
     background: var(--glass-bg);
     backdrop-filter: var(--glass-blur);
     -webkit-backdrop-filter: var(--glass-blur);
-    box-shadow: var(--shadow-pop);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--shadow-pop), var(--rim-light);
     pointer-events: auto;
     animation: k-toast-in var(--dur-3) var(--ease);
     transition: opacity 180ms var(--ease), transform 180ms var(--ease);
 }
+
+.toast::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    top: 8px;
+    bottom: 8px;
+    width: 2.5px;
+    border-radius: 0 2px 2px 0;
+    background: var(--text-4);
+}
+
+.toast--success::before { background: var(--success); }
+.toast--warning::before { background: var(--warning); }
+.toast--error::before { background: var(--danger); }
+.toast--info::before { background: var(--info); }
 
 .toast.is-leaving {
     opacity: 0;

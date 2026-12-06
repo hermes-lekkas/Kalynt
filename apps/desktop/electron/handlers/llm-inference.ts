@@ -99,14 +99,10 @@ export function registerLLMInferenceHandlers(
         try {
             const modelPath = validatePath(getModelsDir(), path.basename(options.path))
 
-            if (/\.mlmodelc?$/.test(modelPath) && process.platform === 'darwin' && nativeHelperService.isAvailable()) {
-                const result = await nativeHelperService.request('llm-load', { path: modelPath })
-                if (result.success) {
-                    await engine.unloadModel()
-                    memoryGuard.stop()
-                    nativeModelId = options.modelId
-                    broadcast?.('llm:loaded', { modelId: options.modelId, native: true })
-                    return { success: true, native: true }
+            if (/\.mlmodelc?$/.test(modelPath)) {
+                return {
+                    success: false,
+                    error: 'CoreML (.mlmodel/.mlmodelc) models are not supported yet. Please download and load a GGUF model.'
                 }
             }
 

@@ -1,9 +1,11 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
+import { ShieldCheck } from 'lucide-react'
 import { useAppStore } from '../../stores/appStore'
 import { useUpdateStore } from '../../stores/updateStore'
-import { Button } from '../ui'
+import { LOGO_URL } from '../shell/brand'
+import { Badge, Button } from '../ui'
 import { SettingRow, SettingsPage, SettingsSection } from './parts'
 
 const REPO = 'https://github.com/hermes-lekkas/Kalynt'
@@ -11,6 +13,7 @@ const SUPPORT = 'hermeslekkasdev@gmail.com'
 
 const BUILT_WITH: Array<[string, string]> = [
     ['Electron', 'Desktop runtime'], ['React', 'Interface'], ['Monaco Editor', 'Code editor'], ['xterm.js', 'Terminal'],
+    ['Rust & OpenMLS', 'Post-Quantum crypto'], ['SLH-DSA / ML-DSA', 'Signing & root of trust'],
     ['Yjs', 'Peer-to-peer sync'], ['node-llama-cpp', 'Local models'], ['Zustand', 'State'], ['Lucide', 'Icons'],
     ['Instrument Sans', 'Interface type'], ['JetBrains Mono', 'Code type']
 ]
@@ -30,10 +33,21 @@ export function AboutSettings() {
                             : lastChecked ? `Last checked ${new Date(lastChecked).toLocaleString()}.` : 'Updates are checked automatically.'
 
     return (
-        <SettingsPage title="About Kalynt" description="A local-first, AI-native code editor with peer-to-peer collaboration.">
-            <SettingsSection title="Version">
+        <SettingsPage title="About Kalynt" description="A local-first, post-quantum, AI-native code editor with peer-to-peer collaboration.">
+            <div className="about-hero">
+                <img src={LOGO_URL} alt="" width={44} height={44} className="about-hero__logo" />
+                <div className="about-hero__meta">
+                    <div className="about-hero__title-row">
+                        <h3>Kalynt</h3>
+                        <Badge tone="neutral">v{version}</Badge>
+                        <Badge tone="agent"><ShieldCheck size={11} aria-hidden /> Post-Quantum v3</Badge>
+                    </div>
+                    <p className="about-hero__sub">Native Rust crypto core · OpenMLS ML-KEM-1024 · AES-256-GCM-SIV vault · SLH-DSA root</p>
+                </div>
+            </div>
+            <SettingsSection title="Updates">
                 <SettingRow
-                    label={version}
+                    label={`Version ${version}`}
                     description={updateText}
                     control={['available', 'downloaded', 'downloading', 'error'].includes(status)
                         ? <Button size="sm" variant="primary" onClick={() => setShowUpdateModal(true)}>View update</Button>

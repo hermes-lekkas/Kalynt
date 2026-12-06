@@ -1,7 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-// CollabForge Shared Types
+// Kalynt Shared Types
 
 // Space Types
 export interface Space {
@@ -68,45 +68,6 @@ export interface Document {
     createdAt: number
     updatedAt: number
     version: number
-}
-
-// Tier Types
-export type TierType = 'free' | 'pro' | 'max'
-
-export interface TierLimits {
-    maxSpaces: number
-    maxStorageGB: number
-    hasVersionHistory: boolean
-    hasIntegrationAPIs: boolean
-    hasCustomSchemas: boolean
-    hasAIAssistance: boolean
-}
-
-export const TIER_LIMITS: Record<TierType, TierLimits> = {
-    free: {
-        maxSpaces: 3,
-        maxStorageGB: 5,
-        hasVersionHistory: false,
-        hasIntegrationAPIs: false,
-        hasCustomSchemas: false,
-        hasAIAssistance: false
-    },
-    pro: {
-        maxSpaces: Infinity,
-        maxStorageGB: 50,
-        hasVersionHistory: true,
-        hasIntegrationAPIs: true,
-        hasCustomSchemas: false,
-        hasAIAssistance: false
-    },
-    max: {
-        maxSpaces: Infinity,
-        maxStorageGB: 200,
-        hasVersionHistory: true,
-        hasIntegrationAPIs: true,
-        hasCustomSchemas: true,
-        hasAIAssistance: true
-    }
 }
 
 // Utility Types

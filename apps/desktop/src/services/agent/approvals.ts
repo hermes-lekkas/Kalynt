@@ -161,8 +161,13 @@ export class ApprovalMemory {
 export function needsApproval(tool: AgentTool, args: Record<string, unknown>, mode: AgentMode, memory: ApprovalMemory): boolean {
     switch (tool.kind) {
         case 'read':
-            if (tool.name === 'get_diagnostics' && isProjectDiagnostic(String(args.path ?? ''))) {
-                return mode !== 'full-auto' && !memory.allows(tool, args)
+            if (tool.name === 'get_diagnostics') {
+                // Normalize raw path (strip whitespace, quotes, trailing slashes) identically to resolvePath()
+                // so a padded path cannot bypass project-wide diagnostic command approval.
+                const rawPath = String(args.path ?? '').trim().replace(/^["']|["']$/g, '').replace(/[\\/]+$/, '')
+                if (isProjectDiagnostic(rawPath)) {
+                    return mode !== 'full-auto' && !memory.allows(tool, args)
+                }
             }
             return false
         case 'search':

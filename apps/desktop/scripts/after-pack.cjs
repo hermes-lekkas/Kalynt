@@ -95,7 +95,7 @@ exports.default = async function afterPack(context) {
         }
     }
 
-    // Bundle the compiled Rust native-core daemon into resources/bin/ when built.
+    // Bundle the compiled Rust native-core daemon into resources/bin/ for the vault and other native operations.
     const isWin = context.electronPlatformName === 'win32'
     const rustBinName = isWin ? 'kalynt-core.exe' : 'kalynt-core'
     const rustBinSrc = path.resolve(desktopDir, '..', '..', 'packages', 'native-core', 'target', 'release', rustBinName)
@@ -107,6 +107,6 @@ exports.default = async function afterPack(context) {
         if (!isWin) fs.chmodSync(rustBinDest, 0o755)
         console.log(`  • after-pack      bundled Rust native core into resources/bin/${rustBinName}`)
     } else {
-        console.log(`  • after-pack      Rust native core binary not found at ${rustBinSrc}; packaged app will use JS fallback`)
+        throw new Error(`Required Rust native core binary is missing: ${rustBinSrc}`)
     }
 }

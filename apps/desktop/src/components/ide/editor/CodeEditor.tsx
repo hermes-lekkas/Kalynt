@@ -20,6 +20,7 @@ import { samePath } from '../languages'
 
 export interface CodeEditorProps {
     file: OpenFile
+    folder?: string | null
     readOnly?: boolean
     /** True when this editor pane is the focused pane (receives goto/insert events). */
     isFocused?: boolean
@@ -125,19 +126,34 @@ function useMonacoOptions(readOnly: boolean): MonacoEditor.IStandaloneEditorCons
     }), [readOnly, fontFamily, editorFontSize, wordWrap, minimap, stickyScroll, lineNumbers, renderWhitespace, tabSize, insertSpaces, perf])
 }
 
+function relativeTime(unixSeconds: number): string {
+    if (!unixSeconds) return ''
+    const delta = Math.max(0, Math.floor(Date.now() / 1000) - unixSeconds)
+    if (delta < 60) return 'just now'
+    if (delta < 3600) return `${Math.floor(delta / 60)}m ago`
+    if (delta < 86400) return `${Math.floor(delta / 3600)}h ago`
+    if (delta < 2592000) return `${Math.floor(delta / 86400)}d ago`
+    if (delta < 31536000) return `${Math.floor(delta / 2592000)}mo ago`
+    return `${Math.floor(delta / 31536000)}y ago`
+}
+
 export default function CodeEditor({
-    file, readOnly = false, isFocused = true, breakpoints, reveal, onChange, onToggleBreakpoint, onRevealed, onActivate, onFocusPane
+    file, folder = null, readOnly = false, isFocused = true, breakpoints, reveal, onChange, onToggleBreakpoint, onRevealed, onActivate, onFocusPane
 }: CodeEditorProps) {
     const resolvedTheme = useAppStore(s => s.resolvedTheme)
     const tabSize = useLayoutStore(s => s.tabSize)
     const insertSpaces = useLayoutStore(s => s.insertSpaces)
+    const inlineBlame = useLayoutStore(s => s.inlineBlame)
     const options = useMonacoOptions(readOnly)
     const [editorReady, setEditorReady] = useState(false)
     const [debugLocation, setDebugLocation] = useState<DebugLocation | null>(null)
+    const [cursorLine, setCursorLine] = useState(1)
 
     const editorRef = useRef<MonacoEditor.IStandaloneCodeEditor | null>(null)
     const decorations = useRef<MonacoEditor.IEditorDecorationsCollection | null>(null)
     const debugDecorations = useRef<MonacoEditor.IEditorDecorationsCollection | null>(null)
+    const blameDecorations = useRef<MonacoEditor.IEditorDecorationsCollection | null>(null)
+    const blameCache = useRef(new Map<string, string>())
     const disposablesRef = useRef<IDisposable[]>([])
     const fileRef = useRef(file)
     fileRef.current = file
@@ -173,8 +189,10 @@ export default function CodeEditor({
         disposeListeners()
         decorations.current?.clear()
         debugDecorations.current?.clear()
+        blameDecorations.current?.clear()
         decorations.current = null
         debugDecorations.current = null
+        blameDecorations.current = null
         editorRef.current = null
         if (unmountingEditor) {
             window.dispatchEvent(new CustomEvent('kalynt-editor-unmount', { detail: { editor: unmountingEditor } }))
@@ -186,6 +204,7 @@ export default function CodeEditor({
         editorRef.current = ed
         decorations.current = ed.createDecorationsCollection([])
         debugDecorations.current = ed.createDecorationsCollection([])
+        blameDecorations.current = ed.createDecorationsCollection([])
 
         const model = ed.getModel()
         if (model) {
@@ -205,6 +224,8 @@ export default function CodeEditor({
                 reportModelStatus(ed)
             }),
             ed.onDidChangeCursorSelection(() => {
+                const pos = ed.getPosition()
+                if (pos) setCursorLine(pos.lineNumber)
                 if (ed.hasTextFocus()) reportModelStatus(ed)
             }),
             // Switching tabs swaps the model; sync indentation, pane editor ref, and report the new file's cursor right away.
@@ -289,6 +310,71 @@ export default function CodeEditor({
         }])
         editorRef.current?.revealLineInCenterIfOutsideViewport(debugLocation.line)
     }, [editorReady, debugLocation, file.path])
+
+    // Subtle inline Git blame at the end of the active cursor line (debounced & cached).
+    useEffect(() => {
+        blameCache.current.clear()
+    }, [file.path, file.isDirty])
+
+    useEffect(() => {
+        if (!editorReady) return
+        if (!inlineBlame || !folder || !isFocused || file.isDirty) {
+            blameDecorations.current?.set([])
+            return
+        }
+        const ed = editorRef.current
+        const model = ed?.getModel()
+        if (!ed || !model || cursorLine < 1 || cursorLine > model.getLineCount()) {
+            blameDecorations.current?.set([])
+            return
+        }
+        const cacheKey = `${file.path}:${cursorLine}`
+        const applyLabel = (label: string) => {
+            const curModel = editorRef.current?.getModel()
+            if (!curModel || cursorLine > curModel.getLineCount()) return
+            const endCol = curModel.getLineMaxColumn(cursorLine)
+            blameDecorations.current?.set(label ? [{
+                range: new monaco.Range(cursorLine, endCol, cursorLine, endCol),
+                options: {
+                    after: {
+                        content: label,
+                        inlineClassName: 'k-git-blame-inline'
+                    },
+                    stickiness: monaco.editor.TrackedRangeStickiness.NeverGrowsWhenTypingAtEdges
+                }
+            }] : [])
+        }
+        const cached = blameCache.current.get(cacheKey)
+        if (cached !== undefined) {
+            applyLabel(cached)
+            return
+        }
+        blameDecorations.current?.set([])
+        let cancelled = false
+        const timer = setTimeout(() => {
+            const blameFn = window.electronAPI?.git?.blameLine
+            if (!blameFn) return
+            void blameFn({ repoPath: folder, file: file.path, line: cursorLine })
+                .then((res: { success?: boolean; uncommitted?: boolean; author?: string; timestamp?: number; summary?: string } | undefined) => {
+                    if (cancelled) return
+                    if (!res?.success || !res.author) {
+                        blameCache.current.set(cacheKey, '')
+                        return
+                    }
+                    const summary = res.summary ? (res.summary.length > 52 ? `${res.summary.slice(0, 51)}…` : res.summary) : ''
+                    const label = res.uncommitted
+                        ? 'You · Uncommitted'
+                        : [res.author, relativeTime(res.timestamp ?? 0), summary].filter(Boolean).join(' · ')
+                    blameCache.current.set(cacheKey, label)
+                    applyLabel(label)
+                })
+                .catch(() => undefined)
+        }, 320)
+        return () => {
+            cancelled = true
+            clearTimeout(timer)
+        }
+    }, [editorReady, inlineBlame, folder, file.path, file.isDirty, cursorLine, isFocused])
 
     // Reveal requested line + column — depends on editorReady so first mount always jumps cleanly.
     useEffect(() => {

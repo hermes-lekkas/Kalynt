@@ -44,9 +44,15 @@ class NativeHelperService extends EventEmitter {
     }
 
     private init() {
-        const helperPath = app.isPackaged
-            ? path.join(process.resourcesPath, 'bin', 'KalyntHelper')
-            : path.join(app.getAppPath(), '..', '..', 'packages', 'native-macos', '.build', 'debug', 'KalyntHelper')
+        let helperPath: string
+        if (app.isPackaged) {
+            helperPath = path.join(process.resourcesPath, 'bin', 'KalyntHelper')
+        } else {
+            const base = path.join(app.getAppPath(), '..', '..', 'packages', 'native-macos', '.build')
+            const releasePath = path.join(base, 'release', 'KalyntHelper')
+            const debugPath = path.join(base, 'debug', 'KalyntHelper')
+            helperPath = fs.existsSync(releasePath) ? releasePath : debugPath
+        }
 
         if (!fs.existsSync(helperPath)) {
             console.warn('[NativeHelper] Swift binary not found. Native features disabled.')

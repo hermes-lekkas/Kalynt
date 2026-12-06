@@ -15,6 +15,8 @@ interface Props {
 export function NewWorkspaceDialog({ open, onClose }: Props) {
     const [name, setName] = useState('')
     const [folder, setFolder] = useState<string | null>(null)
+    const [passphrase, setPassphrase] = useState('')
+    const [creating, setCreating] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const nameRef = useRef<HTMLInputElement>(null)
     const browserMode = isBrowserMode()
@@ -23,6 +25,7 @@ export function NewWorkspaceDialog({ open, onClose }: Props) {
         if (!open) return
         setName('')
         setFolder(null)
+        setPassphrase('')
         setError(null)
     }, [open])
 
@@ -33,14 +36,23 @@ export function NewWorkspaceDialog({ open, onClose }: Props) {
         if (!name.trim()) setName(folderName(picked))
     }
 
-    const submit = () => {
+    const submit = async () => {
+        if (creating) return
         if (!name.trim()) {
             setError('Give the workspace a name.')
             nameRef.current?.focus()
             return
         }
-        createWorkspace(name, folder)
-        onClose()
+        setCreating(true)
+        try {
+            await createWorkspace(name, folder, passphrase || undefined)
+            setPassphrase('')
+            onClose()
+        } catch (cause) {
+            setError(cause instanceof Error ? cause.message : 'Workspace creation failed.')
+        } finally {
+            setCreating(false)
+        }
     }
 
     return (
@@ -54,7 +66,7 @@ export function NewWorkspaceDialog({ open, onClose }: Props) {
             footer={
                 <>
                     <Button variant="ghost" onClick={onClose}>Cancel</Button>
-                    <Button variant="primary" onClick={submit}>Create workspace</Button>
+                    <Button variant="primary" loading={creating} onClick={submit}>Create workspace</Button>
                 </>
             }
         >
@@ -71,6 +83,10 @@ export function NewWorkspaceDialog({ open, onClose }: Props) {
                     />
                 )}
             </Field>
+            {!browserMode && <Field label="Room password" hint="Optional. Share this password separately with invited members.">
+                {id => <TextInput id={id} type="password" autoComplete="new-password" value={passphrase}
+                    onChange={event => setPassphrase(event.target.value)} />}
+            </Field>}
             <Field label="Folder" hint={folder ? undefined : browserMode ? 'Requires the desktop app. You can still create a workspace without a local folder.' : 'Optional. Kalynt opens files, runs code and indexes for the agent inside this folder.'}>
                 {id => (
                     <div className="home-folder-pick">

@@ -1,14 +1,20 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
-// SECURITY FIX V-006: Peer Authentication Service
-// Provides cryptographic identity verification for P2P peers using ECDSA (P-256).
-// Private keys are stored in Electron safeStorage when available (never plaintext
-// localStorage in Electron), falling back cleanly only in web/non-Electron shim.
+// Desktop identities are generated and used by the native vault. The browser-only
+// collaboration implementation retains its existing P-256 identity format.
+
+function desktopIdentity() {
+    const api = typeof window !== 'undefined' ? window.electronAPI : undefined
+    if (api?.platform && api.platform !== 'browser' && !api.nativeVault) {
+        throw new Error('The native peer identity service is unavailable')
+    }
+    return api?.nativeVault
+}
 
 export interface PeerIdentity {
     peerId: string
-    publicKey: string // Base64 encoded SPKI public key
+    publicKey: string // Base64 encoded public key
     displayName?: string
     createdAt: number
     verified: boolean
@@ -189,7 +195,7 @@ async function verifySignature(
  * or generates a new ECDSA P-256 identity.
  */
 export async function initializeLocalIdentity(): Promise<PeerIdentity> {
-    if (localKeyPair && localPeerId && localPublicKeyBase64) {
+    if (localPeerId && localPublicKeyBase64) {
         return {
             peerId: localPeerId,
             publicKey: localPublicKeyBase64,
@@ -207,6 +213,15 @@ export async function initializeLocalIdentity(): Promise<PeerIdentity> {
 }
 
 async function doInitializeLocalIdentity(): Promise<PeerIdentity> {
+    const native = desktopIdentity()
+    if (native) {
+        const { peerId, publicKey } = await native.identity()
+        localPeerId = peerId
+        localPublicKeyBase64 = publicKey
+        // Ownership records in older rooms still refer to the legacy public key.
+        // Leave those records available until their ownership transition is complete.
+        return { peerId, publicKey, verified: true, createdAt: Date.now() }
+    }
     // 1. Try to load existing identity
     try {
         if (hasLocalStorage()) {
@@ -340,6 +355,12 @@ export async function signPayload(payload: string): Promise<{
     peerId: string
     publicKey: string
 } | null> {
+    const native = desktopIdentity()
+    if (native) {
+        const { peerId, publicKey } = await initializeLocalIdentity()
+        const signature = await native.sign('peer-payload', uint8ArrayToBase64(new TextEncoder().encode(payload)))
+        return { peerId, publicKey, signature }
+    }
     if (!localKeyPair || !localPeerId || !localPublicKeyBase64) {
         await initializeLocalIdentity()
     }
@@ -370,6 +391,11 @@ export async function verifyPayloadSignature(
 ): Promise<boolean> {
     if (!payload || !signatureBase64 || !publicKeyBase64) return false
     try {
+        const native = desktopIdentity()
+        if (native) {
+            if (expectedPeerId && await native.peerId(publicKeyBase64) !== expectedPeerId) return false
+            return native.verify('peer-payload', uint8ArrayToBase64(new TextEncoder().encode(payload)), signatureBase64, publicKeyBase64)
+        }
         const pubKey = await importPublicKey(publicKeyBase64)
         if (expectedPeerId) {
             const derivedPeerId = await generatePeerIdFromKey(pubKey)
@@ -391,6 +417,13 @@ export async function verifyPayloadSignature(
  * Sign a message for broadcast (cryptographically binds timestamp, peerId, and data).
  */
 export async function signMessage(data: Uint8Array): Promise<SignedMessage | null> {
+    const native = desktopIdentity()
+    if (native) {
+        const { peerId } = await initializeLocalIdentity()
+        const timestamp = Date.now()
+        const signature = await native.sign('peer-message', uint8ArrayToBase64(buildSignedMessageBytes(timestamp, peerId, data)))
+        return { data: uint8ArrayToBase64(data), signature, peerId, timestamp }
+    }
     if (!localKeyPair || !localPeerId) {
         console.error('[PeerAuth] Local identity not initialized')
         return null
@@ -441,12 +474,13 @@ export async function verifyMessage(
     }
 
     try {
-        const publicKey = await importPublicKey(peerIdentity.publicKey)
         const dataBytes = new Uint8Array(base64ToArrayBuffer(data))
         const signatureBytes = new Uint8Array(base64ToArrayBuffer(signature))
         const payloadToVerify = buildSignedMessageBytes(timestamp, peerId, dataBytes)
 
-        const valid = await verifySignature(payloadToVerify, signatureBytes, publicKey)
+        const native = desktopIdentity()
+        const valid = native ? await native.verify('peer-message', uint8ArrayToBase64(payloadToVerify), signature, peerIdentity.publicKey)
+            : await verifySignature(payloadToVerify, signatureBytes, await importPublicKey(peerIdentity.publicKey))
 
         if (!valid) {
             console.warn('[PeerAuth] Invalid signature from:', peerId.substring(0, 8))
@@ -471,8 +505,8 @@ export async function registerPeer(
 ): Promise<boolean> {
     const normalizedRoomId = normalizePeerRoomId(roomId)
     try {
-        const key = await importPublicKey(publicKey)
-        const expectedPeerId = await generatePeerIdFromKey(key)
+        const native = desktopIdentity()
+        const expectedPeerId = native ? await native.peerId(publicKey) : await generatePeerIdFromKey(await importPublicKey(publicKey))
         if (expectedPeerId !== peerId) {
             console.warn('[PeerAuth] Peer ID mismatch - possible spoofing attempt')
             return false

@@ -279,7 +279,7 @@ function searchWithRipgrep(
         }
         args.push('--', pattern, root)
 
-        const rg = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'] })
+        const rg = spawn(rgPath, args, { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
         const decoder = new StringDecoder('utf8')
         const results: SearchMatch[] = []
         const matchedFiles = new Set<string>()

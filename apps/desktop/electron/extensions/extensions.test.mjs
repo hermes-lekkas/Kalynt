@@ -241,7 +241,7 @@ test('QA-12: examples/test-extension cold-start command discovery, execution, di
                 globalThis.__KALYNT_TEST_ROOT = root
                 b.onResolve({ filter: /^electron$/ }, () => ({ path: 'electron', namespace: 'mock' }))
                 b.onLoad({ filter: /^electron$/, namespace: 'mock' }, () => ({
-                    contents: 'export const app = { getPath: () => globalThis.__KALYNT_TEST_ROOT }; export const ipcMain = { handle: () => {} }; export const BrowserWindow = { getAllWindows: () => [] };',
+                    contents: 'export const app = { getPath: () => globalThis.__KALYNT_TEST_ROOT }; export const dialog = {}; export const safeStorage = {}; export const ipcMain = { handle: () => {} }; export const BrowserWindow = { getAllWindows: () => [] };',
                     loader: 'js'
                 }))
             }

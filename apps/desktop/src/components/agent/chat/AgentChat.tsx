@@ -2,12 +2,13 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ArrowDown, FileCode2, Lock, SlidersHorizontal } from 'lucide-react'
+import { ArrowDown, BookOpen, FileCode2, ListChecks, Lock, SlidersHorizontal } from 'lucide-react'
 import { useUiStore } from '../../../stores/uiStore'
 import type { FileItem } from '../../../types/ide'
 import { useAppStore } from '../../../stores/appStore'
 import { useWorkspaceFolderStore } from '../../../stores/workspaceFolderStore'
 import { fileTransferService } from '../../../services/fileTransferService'
+import { loadProjectRules, type ProjectRulesResult } from '../../../services/agent/projectRules'
 import { Button, EmptyState } from '../../ui'
 import { Composer, type ComposerHandle, type MentionOption } from '../Composer'
 import { AGENT_EVENTS } from '../../ide/hooks/useIdeCommands'
@@ -42,7 +43,16 @@ interface AgentChatProps {
 export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent, onReview, onUndo, onShare }: AgentChatProps) {
     const [draft, setDraft] = useState('')
     const [scrolledUp, setScrolledUp] = useState(false)
+    const [rulesInfo, setRulesInfo] = useState<ProjectRulesResult>({ count: 0, sources: [], promptBlock: '' })
     const composerRef = useRef<ComposerHandle>(null)
+
+    useEffect(() => {
+        let live = true
+        void loadProjectRules(folder).then(res => { if (live) setRulesInfo(res) }).catch(() => {
+            if (live) setRulesInfo({ count: 0, sources: [], promptBlock: '' })
+        })
+        return () => { live = false }
+    }, [folder])
     const setupRef = useRef<HTMLButtonElement>(null)
     const threadRef = useRef<HTMLDivElement>(null)
     const stickToBottom = useRef(true)
@@ -100,6 +110,13 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent, on
 
     const mentionOptions = useCallback((query: string): MentionOption[] => {
         const q = query.toLowerCase()
+        const allVirtuals: MentionOption[] = [
+            { kind: 'context', label: 'problems', detail: 'Active editor, LSP & build diagnostics', insert: '@[problems](ctx://problems)', contextIcon: 'problems' },
+            { kind: 'context', label: 'git', detail: 'Current branch status & working diff', insert: '@[git](ctx://git)', contextIcon: 'git' },
+            { kind: 'context', label: 'terminal', detail: 'Recent integrated terminal output', insert: '@[terminal](ctx://terminal)', contextIcon: 'terminal' }
+        ]
+        const virtuals = allVirtuals.filter(opt => !q || opt.label.includes(q) || (opt.detail ?? '').toLowerCase().includes(q))
+
         const local = files
             .filter(f => f.type === 'file' && (!q || f.name.toLowerCase().includes(q) || relativePath(f.path, folder).toLowerCase().includes(q)))
             .slice(0, 8)
@@ -108,7 +125,7 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent, on
             .filter(f => !q || f.name.toLowerCase().includes(q))
             .slice(0, 4)
             .map(f => ({ kind: 'file' as const, label: f.name, detail: 'Shared file', insert: `@[${f.name}](p2p://${f.id})` }))
-        return [...local, ...shared]
+        return [...virtuals, ...local, ...shared]
     }, [files, folder])
 
     const openModels = (tab: string) => { setSettingsTab(tab); setShowSettings(true) }
@@ -216,7 +233,29 @@ export function AgentChat({ spaceId, chat, model, files, folder, canUseAgent, on
                 placeholder={model.ready ? 'Ask the agent to build, fix, explain or run something' : 'Connect a model to ask the agent'}
                 mentionOptions={mentionOptions}
                 contextPill={activeFilePill}
-                footer={<div className="agent-chat__controls"><ModelPicker model={model} /><ModeMenu mode={chat.mode} onChange={chat.setMode} /></div>}
+                footer={<div className="agent-chat__controls">
+                    <ModelPicker model={model} />
+                    <ModeMenu mode={chat.mode} onChange={chat.setMode} />
+                    <button
+                        type="button"
+                        className={`composer__plan-toggle ${chat.planFirst ? 'is-active' : ''}`}
+                        onClick={() => chat.setPlanFirst(!chat.planFirst)}
+                        aria-pressed={chat.planFirst}
+                        title={chat.planFirst ? 'Plan-before-edit active: agent presents a plan before changing files' : 'Toggle Plan-before-edit mode'}
+                    >
+                        <ListChecks size={12} aria-hidden />
+                        <span>Plan</span>
+                    </button>
+                    {rulesInfo.count > 0 && (
+                        <span
+                            className="composer__rules-pill"
+                            title={`Loaded project rules: ${rulesInfo.sources.join(', ')}`}
+                        >
+                            <BookOpen size={11} aria-hidden />
+                            <span>{rulesInfo.count} {rulesInfo.count === 1 ? 'rule' : 'rules'}</span>
+                        </span>
+                    )}
+                </div>}
                 sendLabel="Send to agent"
             />}
         </div>

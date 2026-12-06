@@ -7,14 +7,15 @@
  * when the message is sent.
  */
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { ArrowUp, AtSign, FileText, Square, User, X } from 'lucide-react'
+import { AlertTriangle, ArrowUp, AtSign, FileText, GitBranch, Square, TerminalSquare, User, X } from 'lucide-react'
 
 export interface MentionOption {
-    kind: 'file' | 'person'
+    kind: 'file' | 'person' | 'context'
     label: string
     /** Text sent in place of the "@query". */
     insert: string
     detail?: string
+    contextIcon?: 'problems' | 'git' | 'terminal'
 }
 
 export interface ComposerHandle {
@@ -55,7 +56,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
     const links = useRef(new Map<string, string>())
 
     const tokenFor = (option: MentionOption): string => {
-        if (option.kind !== 'file') return option.insert
+        if (option.kind !== 'file' && option.kind !== 'context') return option.insert
         const safeInsert = option.insert.replace(/\(local:\/\/(.+)\)$/, (_m, p: string) =>
             `(local://${p.replace(/\(/g, '%28').replace(/\)/g, '%29')})`)
         const candidates = [`@${option.label}`, option.detail?.includes('/') ? `@${option.detail}` : null].filter(Boolean) as string[]
@@ -179,7 +180,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
                                 onMouseEnter={() => setIndex(i)}
                                 onClick={() => choose(option)}
                             >
-                                {option.kind === 'file' ? <FileText size={13} aria-hidden /> : <User size={13} aria-hidden />}
+                                {option.kind === 'context'
+                                    ? (option.contextIcon === 'git' ? <GitBranch size={13} aria-hidden /> : option.contextIcon === 'terminal' ? <TerminalSquare size={13} aria-hidden /> : <AlertTriangle size={13} aria-hidden />)
+                                    : option.kind === 'file' ? <FileText size={13} aria-hidden /> : <User size={13} aria-hidden />}
                                 <span className="composer__mention-label">{option.label}</span>
                                 {option.detail && <span className="composer__mention-detail truncate">{option.detail}</span>}
                             </button>

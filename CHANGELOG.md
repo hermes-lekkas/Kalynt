@@ -2,6 +2,34 @@
 
 All notable changes to this project will be documented in this file.
 
+## [v3.0.0] - 2026-12-06
+
+Kalynt 3.0.0 introduces a native Rust **Post-Quantum Cryptography** stack, a **cross-OS glassmorphism** interface refresh, **macOS Sequoia/Tahoe developer readiness**, supply-chain security hardening, and flagship AI/IDE editing workflows.
+
+### Post-Quantum Cryptography (`packages/native-core`)
+- **Authenticated Local Vault:** Native Rust `AES-256-GCM-SIV` vault with `Argon2id` (128–256 MiB) passphrase KDF, `HKDF-SHA-512` domain separation, and `BLAKE3` / `SHA-3-512` integrity verification. Automatically migrates OS-keychain secrets, AIME snapshots, and local Yjs room persistence into authenticated ciphertext.
+- **Post-Quantum Multi-Peer Rooms (Protocol v3):** Standards-track **OpenMLS RFC 9420** (`draft-ietf-mls-pq-ciphersuites`, Suite `0x0022`: `ML-KEM-1024` / `AES-256-GCM` / `SHA-384` / `ML-DSA-87`) with genesis owner pinning (`v3-<uuid>-<ownerPeerId>`), chunked 32 KB `MlsRelayMailbox`, External PSK room passwords, main-process interactive admission dialogs, and strict rejection of legacy downgrade paths.
+- **Composite Device Identity & Pinned Root of Trust:** Composite `Ed25519 + ML-DSA-87` signing identities and pinned `SLH-DSA-SHAKE-256s` root-of-trust verification for release artifacts and extensions.
+
+### Cross-OS Glassmorphism & Visual Polish
+- **Architectural Glassmorphism (macOS, Windows, Linux):** Multi-tier translucent frosted glass chrome (`backdrop-filter: blur(...) saturate(...)`), subtle ambient atmospheric depth meshes, 1px specular rim highlights, and 180ms theme cross-fades across **Paper**, **Graphite**, **Black**, and **AMOLED Black**.
+- **Visible v3 Security UX:** Interactive **`PQ-MLS · E{epoch}`** status-bar shield popover (active cipher suite, epoch, copyable 4-char owner fingerprint, pinned SLH-DSA root status, and 1-click key rotation), structured glass Security Settings cards, and a frosted **About Kalynt v3.0.0** hero banner.
+- **Elevated Home & Workspace Chrome:** `v3.0` + `Post-Quantum` brand badges, 3-column frosted capability strip on first launch, animated Machine Summary disclosure, fixed workspace row hover feedback, de-duplicated empty workspace launcher, and tone-accented frosted glass toasts.
+
+### AI & IDE Productivity Features
+- **Floating Glass Inline Edit (`Cmd/Ctrl+K`):** Select code or place the cursor in Monaco, press `Cmd/Ctrl+K` (or click the Sparkles toolbar button), and generate targeted edits using local GGUF models, Ollama/LM Studio, or BYOK cloud keys — complete with a live unified green/red diff preview, retry, and single-step `Cmd/Ctrl+Z` undo.
+- **Rich `@` Context Mentions:** Attach live diagnostics (`@problems`), repository branch status and working diff (`@git`), and ANSI-stripped integrated terminal output (`@terminal`) alongside `@file` mentions in Agent chat.
+- **Project Rules & Skills Auto-Loader:** Automatically discovers and injects `KALYNT.md`, `.kalynt/rules/*.md`, and `.kalynt/skills/*/SKILL.md` into the Agent's system prompt with an active rules badge in the composer.
+- **Plan-Before-Edit Mode & Multi-File Review Bar:** Toggle **Plan** in the Agent composer to require a step-by-step plan before mutating edits, and jump directly into multi-file diffs via the floating frosted review bar above the editor whenever the Agent modifies files.
+- **Inline Git Blame:** Subtle, debounced, cached inline Git blame annotations at the end of the active editor line (toggleable via `Git: Toggle inline blame` in the Command Palette).
+
+### macOS Developer Readiness & Supply-Chain Security
+- **macOS Sequoia / Tahoe Support:** Finder `PATH` hydration (Homebrew, NVM, pyenv, cargo, go, mise, Volta), `View → Toggle Full Screen` + Dock `activate` restore, native fullscreen titlebar gutter collapse, Sequoia/Tahoe `Info.plist` privacy usage keys, fresh-Mac Xcode CLT & JDK stub popup guards, native Metal GPU query and FSEvents symlink canonicalization in `KalyntHelper`.
+- **Repository & Runtime Hardening:** Closed zero-click `.kalynt/mcp.json` workspace auto-spawn (explicit fingerprinted approval required), closed `get_diagnostics` raw-path bypass, added `.github/CODEOWNERS`, Dependabot 7-day cooldowns, `cargo-deny`, automated Trojan-Source/binary-PR/audit CI workflow (`.github/workflows/security-audit.yml`), hardened release workflows (`persist-credentials: false`, explicit timeouts), and `.github/scripts/pin-actions-sha.sh`.
+
+### Upgrading
+- **From v2.x:** Existing workspaces, OS-keychain API keys, saved agent conversations, themes, and local Yjs edits migrate automatically into the native Rust `AES-256-GCM-SIV` vault. For collaborative sessions, create a fresh v3 room and share the new `kalynt://join/v3-...` invite link so all peers use Post-Quantum OpenMLS.
+
 ## [v2.2.0] - 2026-12-04
 
 ### Highlights

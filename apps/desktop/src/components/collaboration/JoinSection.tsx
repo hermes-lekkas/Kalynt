@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { p2pService, normalizeRoomId } from '../../services/p2pService'
+import { roomOwner } from '../../services/secureRoomId'
 import { useUiStore } from '../../stores/uiStore'
 import { Button, Field, TextInput } from '../ui'
 
@@ -32,14 +33,13 @@ function parse(input: string): Parsed | string {
         return {
             roomId: normalizeRoomId(link.roomId),
             spaceName: link.spaceName,
-            password: link.password,
             passwordProtected: link.passwordProtected
         }
     }
-    if (value.length <= 50 && !/\s/.test(value) && !value.includes('://')) {
+    if (roomOwner(value)) {
         return { roomId: normalizeRoomId(value) }
     }
-    return 'That doesn’t look like an invite link or room code.'
+    return 'Ask the owner for a fresh v3 invitation or room code.'
 }
 
 export default function JoinSection({ onJoin, isJoining, error, onJoined }: JoinSectionProps) {
@@ -121,8 +121,9 @@ export default function JoinSection({ onJoin, isJoining, error, onJoined }: Join
                 </button>
                 <header className="collab-pane__head">
                     <h3>Join {parsed.spaceName ? `“${parsed.spaceName}”` : 'this workspace'}</h3>
-                    <p>Room <span className="mono">{parsed.roomId.slice(0, 18)}{parsed.roomId.length > 18 ? '…' : ''}</span>. You’ll connect directly to the people already in it.</p>
+                    <p>The room owner must be online to approve a new member.</p>
                 </header>
+                <Field label="Owner fingerprint">{() => <code style={{ overflowWrap: 'anywhere' }}>{roomOwner(parsed.roomId)}</code>}</Field>
                 <Field
                     label="Room password"
                     hint={
@@ -146,7 +147,7 @@ export default function JoinSection({ onJoin, isJoining, error, onJoined }: Join
                     )}
                 </Field>
                 {displayError && <p className="collab-error" role="alert">{displayError}</p>}
-                <div><Button variant="primary" loading={isJoining} onClick={() => void join()}>Join workspace</Button></div>
+                <div><Button variant="primary" loading={isJoining} onClick={() => void join()}>{isJoining ? 'Waiting for membership' : 'Join workspace'}</Button></div>
             </div>
         )
     }

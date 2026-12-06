@@ -23,7 +23,7 @@ import {
     copyEntry, createEntryDirect, deleteEntry, duplicateEntry,
     moveEntry, moveEntryDirect, renameEntryDirect, validateName
 } from './fileOps'
-import { baseName, dirName, relativePath, samePath } from '../languages'
+import { baseName, dirName, normalizePath, relativePath, samePath } from '../languages'
 import './explorer.css'
 
 export const AGENT_MENTION_EVENT = 'kalynt-agent-mention'
@@ -31,7 +31,7 @@ export const OPEN_FILE_SIDE_EVENT = 'kalynt-open-file-side'
 export const OPEN_TERMINAL_AT_EVENT = 'kalynt-open-terminal-at'
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform)
-const normKey = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+const normKey = (p: string) => normalizePath(p).replace(/\/+$/, '')
 
 const GIT_LETTER: Record<ChangeKind, string> = {
     modified: 'M', added: 'A', deleted: 'D', renamed: 'R', untracked: 'U', conflicted: '!'
@@ -202,12 +202,15 @@ export function FileExplorer({
     if (!folder) {
         return (
             <div className="explorer">
+                <div className="side-head">
+                    <h2 className="side-head__title">Explorer</h2>
+                </div>
                 <EmptyState
                     compact
-                    icon={<FolderOpen size={28} />}
+                    icon={<FolderOpen size={24} />}
                     title="No folder open"
-                    description="Choose the folder this workspace works in."
-                    actions={<Button variant="primary" size="sm" onClick={onOpenFolder}>Open folder</Button>}
+                    description="Open a local project folder to browse files here."
+                    actions={<Button variant="secondary" size="sm" onClick={onOpenFolder}>Choose folder</Button>}
                 />
             </div>
         )

@@ -21,6 +21,8 @@ import { StringDecoder } from 'node:string_decoder'
 import type { IpcMain, WebContents } from 'electron'
 import treeKill from 'tree-kill'
 import { buildEnhancedPath, getDefaultShell } from '../terminal/terminalEnv'
+import { setEnvPath } from '../handlers/code-exec/binaries'
+import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { validatePath } from '../utils/pathValidator'
 
 const MAX_BUFFER = 2_000_000
@@ -86,9 +88,9 @@ function shellInvocation(command: string): { file: string; args: string[] } {
 
 /** Non-interactive environment: no pagers, prompts or colour codes in captured output. */
 function agentEnv(): NodeJS.ProcessEnv {
-    return {
+    return setEnvPath({
         ...process.env,
-        PATH: buildEnhancedPath(),
+        ...managedEnv(),
         CI: process.env.CI ?? '1',
         TERM: 'dumb',
         NO_COLOR: '1',
@@ -99,7 +101,7 @@ function agentEnv(): NodeJS.ProcessEnv {
         npm_config_yes: 'true',
         PYTHONUNBUFFERED: '1',
         ELECTRON_RUN_AS_NODE: undefined
-    }
+    }, withManagedPath(buildEnhancedPath()))
 }
 
 // eslint-disable-next-line no-control-regex

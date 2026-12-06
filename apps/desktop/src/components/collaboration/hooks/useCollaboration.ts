@@ -7,13 +7,7 @@ import { useAppStore } from '../../../stores/appStore'
 import { useNotificationStore } from '../../../stores/notificationStore'
 import { p2pService, normalizeRoomId } from '../../../services/p2pService'
 import { memberSyncService } from '../../../services/memberSyncService'
-import {
-  clearRoomPassword,
-  getRoomPassword,
-  setRoomPassword,
-  setVolatileRoomPassword
-} from '../../../services/roomPasswordStore'
-import { disableRoomEncryption, initializeRoomEncryption } from '../../../services/encryptedProvider'
+import { roomOwner } from '../../../services/secureRoomId'
 import { getSpaceDocument, destroySpaceIfUnreferenced } from '../../../hooks/useYjs'
 import type { ActivityItem, ConnectionDiagnostics, CollaborationTab } from '../types'
 import type { WorkspaceRole, MemberPermissions } from '../../../types/permissions'
@@ -273,11 +267,11 @@ export function useCollaboration(spaceId: string | undefined) {
 
   // Invite actions — use consistent normalized room code matching JoinSection and p2pService
   const generateInviteLink = useCallback((options?: { passwordProtected?: boolean }) => {
-    if (!spaceId || !currentSpace) return null
+    if (!spaceId || !currentSpace || !roomOwner(spaceId)) return null
 
     const normalizedCode = normalizeRoomId(spaceId)
     const link = p2pService.generateRoomLink(normalizedCode, undefined, currentSpace.name, {
-      passwordProtected: options?.passwordProtected
+      passwordProtected: currentSpace.passwordProtected ?? options?.passwordProtected
     })
     return {
       url: link,
@@ -295,92 +289,38 @@ export function useCollaboration(spaceId: string | undefined) {
       const trimmed = input.trim()
       const parsed = p2pService.parseRoomLink(trimmed)
 
-      let roomId: string
-      let spaceName = 'Shared Space'
-      let effectivePassword = password?.trim() ? password : undefined
-      let passwordProtected = false
+      const roomId = parsed?.roomId ?? trimmed
+      if (!roomOwner(roomId)) throw new Error('Ask the owner for a new v3 workspace invitation.')
+      if (!window.electronAPI?.nativeVault) throw new Error('Use the desktop app to join a shared workspace.')
+      const existing = spaces.find(space => space.id === roomId)
+      if (!existing && parsed?.passwordProtected && !password) throw new Error('Enter the room password.')
 
-      if (parsed) {
-        roomId = normalizeRoomId(parsed.roomId)
-        spaceName = parsed.spaceName || 'Shared Space'
-        effectivePassword = effectivePassword ?? parsed.password
-        passwordProtected = Boolean(parsed.passwordProtected)
-      } else if (trimmed.length > 0 && trimmed.length <= 50 && !/\s/.test(trimmed)) {
-        roomId = normalizeRoomId(trimmed)
-      } else {
-        throw new Error('Invalid link or code')
-      }
-
-      if (passwordProtected && !effectivePassword) {
-        throw new Error('This workspace requires a room password.')
-      }
-
-      const wasAlreadyCurrent = Boolean(currentSpace && normalizeRoomId(currentSpace.id) === roomId)
-      const previousPassword = wasAlreadyCurrent ? await getRoomPassword(roomId) : null
       const doc = getSpaceDocument(roomId)
-
-      if (effectivePassword) {
-        await initializeRoomEncryption(roomId, effectivePassword)
-        if (p2pService.isConnected(roomId)) {
-          await p2pService.reconnect(roomId, effectivePassword, doc)
-        } else {
-          p2pService.connect(roomId, doc, effectivePassword)
+      const wasConnected = Boolean(p2pService.getProvider(roomId))
+      try {
+        if (!wasConnected && !p2pService.connect(roomId, doc, password)) throw new Error('Could not start the secure room connection.')
+        const auth = await p2pService.waitForRoomAuth(roomId, 90000)
+        if (auth.status !== 'authenticated') {
+          throw new Error(auth.reason || 'Room admission is pending. Ask the owner to open the room and approve your invitation, then retry.')
         }
-      } else {
-        disableRoomEncryption(roomId)
-        if (p2pService.isConnected(roomId)) {
-          await p2pService.reconnect(roomId, null, doc)
-        } else {
-          p2pService.connect(roomId, doc, undefined)
-        }
-      }
-
-      const auth = await p2pService.waitForRoomAuth(roomId, 1500)
-      if (auth.status === 'auth-failed' || auth.status === 'password-required') {
-        if (wasAlreadyCurrent) {
-          // Do NOT wipe a previously stored valid password when retrying on the active workspace
-          if (previousPassword) {
-            await initializeRoomEncryption(roomId, previousPassword)
-            await p2pService.reconnect(roomId, previousPassword, doc)
-          } else {
-            disableRoomEncryption(roomId)
-          }
-        } else {
+      } catch (error) {
+        if (!wasConnected) {
           await p2pService.disconnect(roomId)
-          disableRoomEncryption(roomId)
-          await clearRoomPassword(roomId)
           destroySpaceIfUnreferenced(roomId)
         }
-        throw new Error(
-          auth.reason ||
-          (auth.status === 'password-required'
-            ? 'This workspace requires a room password.'
-            : 'Incorrect room password. Check the password and try again.')
-        )
+        throw error
       }
-
-      if (effectivePassword) {
-        try {
-          await setRoomPassword(roomId, effectivePassword)
-        } catch {
-          setVolatileRoomPassword(roomId, effectivePassword)
-        }
-      }
-
-      const existing = spaces.find(s => normalizeRoomId(s.id) === roomId)
-      if (existing) {
-        useAppStore.getState().setCurrentSpace(existing)
-      } else {
-        const newSpace = useAppStore.getState().createSpace(spaceName, roomId)
-        useAppStore.getState().setCurrentSpace(newSpace)
-      }
+      const store = useAppStore.getState()
+      store.setCurrentSpace(existing ?? await store.createSpace(parsed?.spaceName || 'Shared workspace', roomId, undefined, {
+        passwordProtected: Boolean(password || parsed?.passwordProtected)
+      }))
     } catch (error) {
       setJoinError(error instanceof Error ? error.message : 'Failed to join')
       throw error
     } finally {
       setIsJoining(false)
     }
-  }, [spaces, currentSpace])
+  }, [spaces])
 
   const testConnection = useCallback(async () => {
     try {
@@ -395,9 +335,8 @@ export function useCollaboration(spaceId: string | undefined) {
   const reconnect = useCallback(async () => {
     if (!spaceId) return
 
-    const password = (await getRoomPassword(spaceId)) ?? undefined
     const doc = getSpaceDocument(spaceId)
-    await p2pService.reconnect(spaceId, password, doc)
+    await p2pService.reconnect(spaceId, undefined, doc)
     updateConnectionStatus()
   }, [spaceId, updateConnectionStatus])
 

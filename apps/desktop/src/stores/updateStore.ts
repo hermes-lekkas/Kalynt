@@ -79,7 +79,7 @@ export const useUpdateStore = create<UpdateState>()(
         (set, get) => ({
             // Initial state
             status: 'idle',
-            currentVersion: '2.2.0',
+            currentVersion: '3.0.0',
             updateInfo: null,
             downloadProgress: null,
             error: null,

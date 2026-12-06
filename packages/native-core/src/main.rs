@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Kalynt zero-dependency native Rust acceleration engine (`kalynt-core`).
+//! Kalynt native cryptography and acceleration engine (`kalynt-core`).
 //! Communicates via NDJSON JSON-RPC over stdin/stdout and exits cleanly on stdin EOF.
 
+mod crypto;
 mod fs_ops;
 mod glob;
 mod index;
@@ -9,9 +10,12 @@ mod json;
 mod search;
 mod sha256;
 
-use std::io::{self, BufRead, BufReader, BufWriter, Write};
+use std::io::{self, BufRead, Write};
 
 use json::JsonValue;
+use serde::Deserialize;
+use serde_json::{value::RawValue, Value};
+use zeroize::{Zeroize, Zeroizing};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -30,53 +34,48 @@ fn dispatch_method(method: &str, params: &JsonValue) -> Result<JsonValue, String
     }
 }
 
-fn process_request_line(line: &str) -> String {
-    let parsed = match json::parse(line) {
-        Ok(v) => v,
-        Err(err) => {
-            return JsonValue::object(vec![
-                ("id", JsonValue::Null),
-                ("ok", JsonValue::from(false)),
-                ("error", JsonValue::from(format!("Invalid JSON: {err}"))),
-            ])
-            .to_json_string();
+#[derive(Deserialize)]
+struct Request<'a> {
+    id: Option<u64>,
+    method: &'a str,
+    #[serde(borrow)]
+    params: Option<&'a RawValue>,
+}
+
+fn process_request_line(line: &str, vault: &mut Option<crypto::Vault>) -> Zeroizing<String> {
+    let mut id = None;
+    let result = (|| {
+        let req: Request = serde_json::from_str(line).map_err(|_| "Invalid JSON request")?;
+        id = req.id;
+        if crypto::handles(req.method) {
+            return crypto::dispatch(vault, req.method, req.params);
         }
-    };
-
-    let id = parsed.get("id").cloned().unwrap_or(JsonValue::Null);
-    let method = match parsed.get("method").and_then(JsonValue::as_str) {
-        Some(m) => m,
-        None => {
-            return JsonValue::object(vec![
-                ("id", id),
-                ("ok", JsonValue::from(false)),
-                ("error", JsonValue::from("Missing required string field 'method'")),
-            ])
-            .to_json_string();
+        let params = json::parse(req.params.map_or("{}", RawValue::get))?;
+        let result = dispatch_method(req.method, &params)?;
+        serde_json::from_str(&result.to_json_string()).map_err(|_| "Invalid native response".into())
+    })();
+    let mut response = match result {
+        Ok(value) => {
+            let mut response = serde_json::json!({"id":id,"ok":true});
+            response["result"] = value;
+            response
         }
+        Err(error) => serde_json::json!({"id":id, "ok":false, "error":error}),
     };
-
-    let empty_params = JsonValue::Object(Vec::new());
-    let params = parsed.get("params").unwrap_or(&empty_params);
-
-    match dispatch_method(method, params) {
-        Ok(result) => JsonValue::object(vec![
-            ("id", id),
-            ("ok", JsonValue::from(true)),
-            ("result", result),
-        ])
-        .to_json_string(),
-        Err(error) => JsonValue::object(vec![
-            ("id", id),
-            ("ok", JsonValue::from(false)),
-            ("error", JsonValue::from(error)),
-        ])
-        .to_json_string(),
+    let wire = Zeroizing::new(response.to_string());
+    if let Some(Value::String(secret)) = response.get_mut("result") {
+        secret.zeroize();
     }
+    wire
 }
 
 fn main() {
-    for arg in std::env::args().skip(1) {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|s| s == "trust") {
+        if let Err(e) = crypto::trust::cli(&args[1..]) { eprintln!("{e}"); std::process::exit(1); }
+        return;
+    }
+    for arg in args {
         if arg == "--version" || arg == "-V" {
             println!("kalynt-core {VERSION}");
             return;
@@ -85,12 +84,13 @@ fn main() {
 
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut reader = BufReader::new(stdin.lock());
-    let mut writer = BufWriter::new(stdout.lock());
-    let mut line = String::new();
+    let mut reader = stdin.lock();
+    let mut writer = stdout.lock();
+    let mut vault = None;
+    let mut line = Zeroizing::new(String::new());
 
     loop {
-        line.clear();
+        line.zeroize();
         match reader.read_line(&mut line) {
             Ok(0) => break, // Clean exit on stdin EOF
             Ok(_) => {
@@ -98,8 +98,8 @@ fn main() {
                 if trimmed.is_empty() {
                     continue;
                 }
-                let response = process_request_line(trimmed);
-                if writeln!(writer, "{response}").is_err() || writer.flush().is_err() {
+                let response = process_request_line(trimmed, &mut vault);
+                if writeln!(writer, "{}", response.as_str()).is_err() || writer.flush().is_err() {
                     break; // Broken pipe — exit cleanly
                 }
             }
@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn rpc_ping_and_unknown_method() {
-        let ping_resp = process_request_line(r#"{"id":1,"method":"ping","params":{}}"#);
+        let ping_resp = process_request_line(r#"{"id":1,"method":"ping","params":{}}"#, &mut None);
         let parsed = json::parse(&ping_resp).unwrap();
         assert_eq!(parsed.get("id").and_then(JsonValue::as_i64), Some(1));
         assert_eq!(parsed.get("ok").and_then(JsonValue::as_bool), Some(true));
@@ -125,10 +125,16 @@ mod tests {
             Some(env!("CARGO_PKG_VERSION"))
         );
 
-        let err_resp = process_request_line(r#"{"id":2,"method":"does_not_exist","params":{}}"#);
+        let err_resp = process_request_line(
+            r#"{"id":2,"method":"does_not_exist","params":{}}"#,
+            &mut None,
+        );
         let err_parsed = json::parse(&err_resp).unwrap();
         assert_eq!(err_parsed.get("id").and_then(JsonValue::as_i64), Some(2));
-        assert_eq!(err_parsed.get("ok").and_then(JsonValue::as_bool), Some(false));
+        assert_eq!(
+            err_parsed.get("ok").and_then(JsonValue::as_bool),
+            Some(false)
+        );
         assert!(err_parsed
             .get("error")
             .and_then(JsonValue::as_str)

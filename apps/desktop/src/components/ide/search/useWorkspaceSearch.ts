@@ -200,6 +200,9 @@ export function useWorkspaceSearch(folder: string | null, buffers?: Pick<OpenFil
                     searchPath: folder,
                     pattern: q,
                     filePattern,
+                    caseSensitive: options.caseSensitive,
+                    wholeWord: options.wholeWord,
+                    exclude: excludes.length > 0 ? excludes : undefined,
                     maxResults: MAX_RESULTS * 2
                 })
                 if (run !== runId.current) return 'used'

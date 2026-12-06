@@ -7,7 +7,7 @@ Kalynt is built around a local-first, least-privilege security model. We assume 
 ### Core Principles
 
 1. **Local-First:** Code, conversations, recovery drafts, and search indexes stay on your machine unless you explicitly choose cloud AI or P2P collaboration.
-2. **End-to-End Encryption:** Password-protected workspaces encrypt P2P updates, chat messages, moderation actions, and shared files with AES-256-GCM and HMAC-SHA256 integrity verification (protocol v2).
+2. **Post-Quantum End-to-End Encryption (Protocol v3):** Shared workspaces use native Rust Post-Quantum MLS (RFC 9420 `draft-ietf-mls-pq-ciphersuites`, suite `0x0022`: `ML-KEM-1024 / AES-256-GCM / SHA-384 / ML-DSA-87`), Composite `Ed25519 + ML-DSA-87` device identities, and `AES-256-GCM-SIV` + `BLAKE3` encrypted local persistence.
 3. **Least Privilege:** The renderer runs sandboxed without Node.js access, extensions execute in a separate process with a restricted environment, and agent modifications require approval unless you explicitly opt into *Auto-edit* or *Full auto*.
 4. **Transparency:** Kalynt is free and open-source under AGPL-3.0-only for public inspection and audit.
 
@@ -26,14 +26,14 @@ Kalynt is built around a local-first, least-privilege security model. We assume 
 
 ## Security Architecture
 
-### 1. Peer-to-Peer Collaboration Encryption (Protocol v2)
+### 1. Peer-to-Peer Collaboration Encryption (Protocol v3 — Post-Quantum MLS)
 
-- **Transport:** Yjs CRDT updates over WebRTC data channels.
-- **With a room password (protocol v2):** Kalynt derives a deterministic room-scoped salt (`SHA-256`), runs PBKDF2-SHA256 (100,000 iterations), and expands domain-separated HKDF-SHA256 subkeys for AES-256-GCM encryption, HMAC-SHA256 update integrity, and a non-secret 16-byte key-confirmation commitment (`keyCheck`). Passwords are never transmitted or embedded in generated invite links (`#lock=1` signals password protection without revealing the secret).
-- **Fail-closed authentication:** Encrypted rooms reject plaintext downgrades, truncated packets, unready keys, and modified ciphertext. Wrong passwords and incompatible pre-2.1 protocol peers are explicitly detected and surfaced without delivering protected workspace content to unauthenticated clients.
-- **Cryptographic identity & moderation:** Peers announce ECDSA P-256 identities; ownership claims, moderation actions, and durable `bannedRecords` entries are cryptographically signed and role-checked so unprivileged or impersonating peers cannot escalate privileges or forge bans.
-- **Without a room password:** Anyone with the invite link or room code can join and read the workspace. Kalynt highlights this in the Invite dialog; set a password for sensitive projects.
-- **Signaling:** The built-in signaling server binds strictly to `127.0.0.1:4444`. Remote peers discover offers through the public `y-webrtc` signaling fallback, which relays WebRTC signaling only and never sees decrypted workspace data.
+- **Native Rust Engine (`packages/native-core`):** All cryptographic primitives execute inside the native `kalynt-core` Rust sidecar with `zeroize` secret wiping so private keys never enter the Chromium renderer V8 heap.
+- **Post-Quantum Group Messaging (RFC 9420):** Shared rooms use OpenMLS suite `0x0022` (`MLS_256_MLKEM1024_AES256GCM_SHA384_MLDSA87`), providing `O(log N)` epoch key rotation (Post-Compromise Security) and Forward Secrecy on member removal.
+- **Genesis Owner Pinning & Explicit Admission:** Room invitations embed the creator's 256-bit `SHA-3-512` Composite `Ed25519 + ML-DSA-87` fingerprint (`v3-<uuid>-<ownerPeerId>`). Admission requires an explicit main-process confirmation dialog displaying the joining peer's fingerprint before issuing an MLS `Welcome`.
+- **Optional Room Password (External PSK):** Setting a room password derives a 256-bit key via `Argon2id` (`>= 128 MiB`) and binds it into the MLS epoch schedule as an External PSK. Passwords are never embedded in invite links (`#lock=1`).
+- **Hard v3 Cutover & Encrypted At-Rest Sync:** Legacy non-v3 rooms are explicitly rejected (no silent downgrade). Local IndexedDB room persistence (`roomPersistence.ts`) and AIME workspace snapshots are encrypted at rest with `AES-256-GCM-SIV` and authenticated with `BLAKE3`.
+- **Signaling:** The built-in signaling server binds strictly to `127.0.0.1:4444`. Remote peers relay chunked 32 KB MLS envelopes (`MlsRelayMailbox`) over WebRTC; signaling relays never see decrypted workspace content.
 
 ### 2. AI Agent Safeguards
 
@@ -52,7 +52,7 @@ Kalynt is built around a local-first, least-privilege security model. We assume 
 
 ### 4. Secrets & Credentials
 
-- **Keychain storage:** Provider API keys (Anthropic, OpenAI, Google, DeepSeek, Moonshot, Z.ai), GitHub tokens, TURN credentials, and saved room passwords are encrypted through Electron `safeStorage` (Windows DPAPI, macOS Keychain, Linux Secret Service) and never written in plaintext to disk.
+- **Native Rust Credential Vault (`AES-256-GCM-SIV` + `Argon2id` + `HKDF-SHA-512`):** Provider API keys (Anthropic, OpenAI, Google, DeepSeek, Moonshot, Z.ai), GitHub tokens, TURN credentials, room passwords, and Composite `Ed25519 + ML-DSA-87` private keys are encrypted via `AES-256-GCM-SIV` (RFC 8452) inside `kalynt-core`, with the Vault Master Key wrapped either by the OS keychain (`safeStorage`: Windows DPAPI, macOS Keychain, Linux Secret Service) or an optional user passphrase (`Argon2id`, 128–256 MiB). Legacy `secure-keys.json` secrets migrate automatically on startup.
 - **Main-process isolation:** Cloud requests originate exclusively in the main-process AI gateway (`electron/ai/`); the renderer only learns whether a provider has a saved key.
 - **Local inference servers:** Ollama and LM Studio connections are restricted to loopback addresses on this machine; optional server tokens are stored via `safeStorage`.
 - **Git tokens:** Passed per command and never written into `.git/config`; legacy tokens found in `.git/config` are scrubbed, and `git clone` rejects option-like and `file://` URLs.
@@ -66,6 +66,16 @@ Kalynt is built around a local-first, least-privilege security model. We assume 
 - **Extensions & themes:** Downloaded only from Open VSX; VSIX archive extraction and JSONC color-theme `include` resolution reject path traversal; the extension host runs in a separate process with a filtered environment.
 - **Deep links:** `kalynt://join/<roomId>` URLs are strictly validated (scheme, host, segment syntax, raw `..` check, query/hash sanitization) in the main process before reaching the renderer.
 - **Updates:** Sourced from GitHub Releases, require explicit user approval before downloading, and disallow version downgrades.
+- **Workspace MCP Servers:** Project-level `.kalynt/mcp.json` and `.vscode/mcp.json` servers are never auto-executed on opening a repository; each server configuration is fingerprinted and requires explicit user opt-in before spawning.
+
+### 6. Official Download Channels & Release Verification
+
+To protect against typosquatted websites, lookalike domains, and trojanized mirrors:
+
+- **Official website:** `https://hermes-lekkas.github.io/Kalynt/`
+- **Official source & installers:** `https://github.com/Hermes-Lekkas/Kalynt/releases`
+- **No third-party download mirrors** are authorized. Treat search-engine ads or lookalike domains offering Kalynt installers as untrusted.
+- **Offline Post-Quantum Root of Trust (`SLH-DSA-SHAKE-256s`, FIPS 205):** Kalynt pins its offline release verification public key in [`packages/native-core/src/crypto/trust-roots.txt`](packages/native-core/src/crypto/trust-roots.txt). Release manifests signed with the offline master key can be verified independently using `kalynt-core trust verify`.
 
 ---
 

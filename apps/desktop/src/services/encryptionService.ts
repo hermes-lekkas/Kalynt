@@ -33,8 +33,8 @@ export interface RoomKeyBundle {
     keyCheck: string
 }
 
-/** Room encryption protocol version (v2.0 = 1/unspecified, v2.1+ deterministic PBKDF2->HKDF = 2). */
-export const ROOM_ENCRYPTION_PROTOCOL_VERSION = 2
+/** Version of the live room transport. Archived chat records retain their original format. */
+export const ROOM_ENCRYPTION_PROTOCOL_VERSION = 3
 
 type KeyChangeListener = (roomId: string, hasKey: boolean) => void
 

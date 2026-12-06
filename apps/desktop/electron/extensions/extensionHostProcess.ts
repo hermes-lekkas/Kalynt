@@ -127,12 +127,17 @@ export class ExtensionHost {
 
   public findExtensionIdByPath(filePath: string): string | undefined {
     if (!filePath) return undefined
-    const normalizedPath = filePath.replace(/\\/g, '/')
+    const isWin = process.platform === 'win32'
+    const norm = (p: string) => {
+      const s = p.replace(/\\/g, '/')
+      return isWin ? s.toLowerCase() : s
+    }
+    const normalizedPath = norm(filePath)
     let bestId: string | undefined
     let bestLength = -1
 
     for (const [id, rootPath] of this.extensionPaths) {
-      const normalizedRoot = rootPath.replace(/\\/g, '/').replace(/\/+$/, '')
+      const normalizedRoot = norm(rootPath).replace(/\/+$/, '')
       const rootWithSep = `${normalizedRoot}/`
       if (
         (normalizedPath === normalizedRoot || normalizedPath.startsWith(rootWithSep)) &&
@@ -325,7 +330,7 @@ export class ExtensionHost {
       }
 
       const mainFile = manifest.main
-      let mainPath = path.join(extensionPath, mainFile)
+      let mainPath = path.resolve(extensionPath, mainFile)
 
       if (!fs.existsSync(mainPath)) {
         if (fs.existsSync(mainPath + '.js')) {
@@ -335,13 +340,27 @@ export class ExtensionHost {
         }
       }
 
+      // Enforce containment: manifest.main must resolve inside the extension's own directory.
+      const realExtRoot = fs.realpathSync(extensionPath)
+      const realMainPath = fs.realpathSync(mainPath)
+      const relMain = path.relative(realExtRoot, realMainPath)
+      if (!relMain || relMain.startsWith('..') || path.isAbsolute(relMain)) {
+        throw new Error(`Extension main file escapes extension directory: ${mainFile}`)
+      }
+      mainPath = realMainPath
+
       const vscode = this.createVSCodeAPI(id, context)
       this.apiFactory.set(id, vscode)
 
       // Clear require cache for the extension directory so upgraded submodules reload cleanly
-      const normalizedExtRoot = `${extensionPath.replace(/\\/g, '/').replace(/\/+$/, '')}/`
+      const isWin = process.platform === 'win32'
+      const normCache = (p: string) => {
+        const s = p.replace(/\\/g, '/')
+        return isWin ? s.toLowerCase() : s
+      }
+      const normalizedExtRoot = `${normCache(realExtRoot).replace(/\/+$/, '')}/`
       for (const cachedKey of Object.keys(require.cache)) {
-        const normalizedKey = cachedKey.replace(/\\/g, '/')
+        const normalizedKey = normCache(cachedKey)
         if (normalizedKey === normalizedExtRoot.slice(0, -1) || normalizedKey.startsWith(normalizedExtRoot)) {
           delete require.cache[cachedKey]
         }

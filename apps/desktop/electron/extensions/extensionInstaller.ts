@@ -7,7 +7,8 @@
 import * as path from 'path'
 import * as fs from 'fs'
 import * as os from 'os'
-import { app } from 'electron'
+import { app, dialog } from 'electron'
+import { readProof, verifyArtifact } from '../services/artifactTrust'
 import { extractZipSafely } from '../utils/safeZip'
 import { downloadFile } from '../services/runtimes/http'
 
@@ -49,17 +50,20 @@ export async function downloadVsix(url: string, targetPath: string): Promise<voi
  * Unpacks a .vsix into `extensionsDir/<publisher.name>` and returns that id.
  * `beforeReplace` runs when an older copy of the same extension is about to be removed.
  */
-export async function unpackVsix(vsixPath: string, extensionsDir: string, beforeReplace: (id: string) => Promise<void>): Promise<string> {
+export async function unpackVsix(vsixPath: string, extensionsDir: string, beforeReplace: (id: string) => Promise<void>): Promise<{ id: string; trustStatus: 'verified' | 'unsigned' }> {
     if (!fs.existsSync(vsixPath)) throw new Error(`VSIX file not found: ${vsixPath}`)
     const size = fs.statSync(vsixPath).size
     if (size < 100) throw new Error(`The VSIX file is too small (${size} bytes); the download probably failed.`)
 
-    const tempDir = path.join(os.tmpdir(), `kalynt-ext-${Date.now()}-${Math.random().toString(36).slice(2, 11)}`)
-    fs.mkdirSync(tempDir, { recursive: true })
+    const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kalynt-ext-'))
     try {
         // Safe zero-dependency ZIP extraction rejects traversal, symlinks, and zip bombs.
-        await extractZipSafely(vsixPath, tempDir)
-        const source = path.join(tempDir, 'extension')
+        const archive = path.join(tempDir, 'package.vsix')
+        fs.copyFileSync(vsixPath, archive, fs.constants.COPYFILE_EXCL)
+        const tree = path.join(tempDir, 'tree')
+        fs.mkdirSync(tree)
+        await extractZipSafely(archive, tree)
+        const source = path.join(tree, 'extension')
         const manifestPath = path.join(source, 'package.json')
         if (!fs.existsSync(manifestPath)) throw new Error('Invalid VSIX: missing extension/package.json')
 
@@ -69,6 +73,18 @@ export async function unpackVsix(vsixPath: string, extensionsDir: string, before
         // The id becomes a folder name: refuse anything that could point elsewhere.
         if (!EXTENSION_ID.test(id) || id.includes('..')) throw new Error(`Invalid extension id: ${id}`)
 
+        const external = await readProof(vsixPath + '.trust.json', vsixPath + '.slh-dsa.sig')
+        const embedded = await readProof(path.join(tree, 'kalynt.trust.json'), path.join(tree, 'kalynt.trust.sig'))
+        if (external) await verifyArtifact(external, 'plugin', id, manifest.version, archive, path.basename(vsixPath))
+        if (embedded) await verifyArtifact(embedded, 'plugin', id, manifest.version, source, '', true)
+        const trustStatus = external || embedded ? 'verified' : 'unsigned'
+        if (trustStatus === 'unsigned') {
+            const { response } = await dialog.showMessageBox({ type: 'warning', title: 'Unsigned extension',
+                message: `Trust and install ${id} ${manifest.version}?`,
+                detail: 'This extension can execute code on your computer. Its publisher has no verified Kalynt signature.',
+                buttons: ['Cancel', 'Trust and install'], defaultId: 0, cancelId: 0 })
+            if (response !== 1) throw new Error('Unsigned extension installation canceled')
+        }
         const target = path.join(extensionsDir, id)
         if (fs.existsSync(target)) {
             await beforeReplace(id)
@@ -76,7 +92,7 @@ export async function unpackVsix(vsixPath: string, extensionsDir: string, before
         }
         // Copy without preserving symlinks (safeZip already rejected symlinks).
         fs.cpSync(source, target, { recursive: true, dereference: false })
-        return id
+        return { id, trustStatus }
     } catch (error) {
         throw new Error(`Failed to install extension: ${(error as Error).message}`)
     } finally {

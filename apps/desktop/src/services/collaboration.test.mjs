@@ -124,14 +124,18 @@ const { outputFiles } = await build({
 const source = `data:text/javascript;base64,${Buffer.from(outputFiles[0].text).toString('base64')}`
 const first = await import(source + '#peer1')
 const second = await import(source + '#peer2')
+const v3Peer = await import(source + '#peer-v3')
 
 after(() => {
     first.decryptionCache.destroy()
     second.decryptionCache.destroy()
+    v3Peer.decryptionCache.destroy()
     first.encryptionService.destroy()
     second.encryptionService.destroy()
+    v3Peer.encryptionService.destroy()
     first.p2pService.destroy()
     second.p2pService.destroy()
+    v3Peer.p2pService.destroy()
 })
 
 function makeMemoryFile(name, bytes, type = 'application/octet-stream') {
@@ -349,14 +353,57 @@ test('QA-07: incomplete transfer is detected when sender closes before all chunk
     guestDoc.destroy()
 })
 
+function createMockMlsVault({ localPeerId, mode = 'owner' } = {}) {
+    let epoch = null
+    return {
+        identity: async () => ({ peerId: localPeerId, publicKey: 'AA'.repeat(32) }),
+        peerId: async () => localPeerId,
+        sign: async () => 'AA==',
+        verify: async () => true,
+        room: async (method) => {
+            if (mode === 'error' && method === 'mls_create') {
+                throw new Error('MLS room authentication failed')
+            }
+            if (mode === 'removed' && method === 'mls_status') {
+                return { epoch: 2, suite: 0x0022, active: false, pending: false, passwordBound: true, owner: localPeerId }
+            }
+            if (method === 'mls_status') {
+                return { epoch, suite: 0x0022, active: epoch !== null, pending: false, passwordBound: false, owner: mode === 'guest' ? 'bb'.repeat(32) : localPeerId }
+            }
+            if (method === 'mls_create') {
+                epoch = 0
+                return { result: null, epoch: 0, suite: 0x0022 }
+            }
+            if (method === 'mls_key_package') {
+                return { result: { data: 'AA==', signature: 'AA==', peerId: localPeerId }, epoch: null, suite: 0x0022 }
+            }
+            if (method === 'mls_seal') {
+                return { result: 'AA==', epoch: epoch ?? 0, suite: 0x0022 }
+            }
+            return { result: null, epoch: epoch ?? 0, suite: 0x0022 }
+        }
+    }
+}
+
+async function withMockVault(vault, fn) {
+    const prevWindow = globalThis.window
+    globalThis.window = { ...(prevWindow || {}), electronAPI: { ...(prevWindow?.electronAPI || {}), nativeVault: vault } }
+    try {
+        return await fn()
+    } finally {
+        if (prevWindow === undefined) delete globalThis.window
+        else globalThis.window = prevWindow
+    }
+}
+
 // ---------------------------------------------------------------------------
-// QA-08: Mixed 2.0/2.1 encrypted rooms vs wrong password
+// QA-08: Protocol v3 hard cutover & message failure classification
 // ---------------------------------------------------------------------------
 
-test('QA-08: v2 vs legacy message failure classification and keyCheck vs protocol mismatch', async () => {
-    assert.equal(first.ROOM_ENCRYPTION_PROTOCOL_VERSION, 2)
+test('QA-08: v3 protocol rejects legacy non-v3 rooms and classifies message decrypt failures', async () => {
+    assert.equal(first.ROOM_ENCRYPTION_PROTOCOL_VERSION, 3)
 
-    // Message-level classification: legacy v2.0 (missing encryptionVersion) vs v2.1 wrong password
+    // Message-level classification: legacy v2.0 (missing encryptionVersion) vs wrong password
     assert.equal(first.classifyDecryptFailure({ encryptionVersion: undefined }, 'authenticated'), 'incompatible-version')
     assert.equal(first.classifyDecryptFailure({ encryptionVersion: 1 }, 'authenticated'), 'incompatible-version')
     assert.equal(first.classifyDecryptFailure({ encryptionVersion: 2 }, 'authenticated'), 'wrong-password')
@@ -374,37 +421,22 @@ test('QA-08: v2 vs legacy message failure classification and keyCheck vs protoco
     const wrongCheck = second.encryptionService.getRoomKeyCheck('qa08-room')
     assert.notEqual(check1, wrongCheck)
 
-    // Provider awareness check distinguishes protocol-mismatch (Kalynt 2.0 peer) from auth-failed (wrong password)
+    // Legacy non-v3 room IDs are strictly rejected with protocol-mismatch (no weak v2 downgrade)
     const docA = new first.Doc()
-    const providerA = first.p2pService.connect('qa08-room', docA, 'shared-secret')
-    const legacyDoc = new second.Doc()
-    const legacyAwareness = new second.Awareness(legacyDoc)
-    // Legacy Kalynt 2.0 peer publishes user without protocol.version === 2
-    legacyAwareness.setLocalState({ user: { name: 'Legacy 2.0 Peer' } })
-    syncAwareness(legacyAwareness, providerA.awareness)
+    const legacyProvider = first.p2pService.connect('qa08-room', docA, 'shared-secret')
+    assert.equal(legacyProvider, null)
     assert.equal(first.p2pService.getRoomAuthInfo('qa08-room').status, 'protocol-mismatch')
-    assert.equal(first.p2pService.getRoomAuthInfo('qa08-room').incompatiblePeers, 1)
 
-    // Upgrade peer to v2 with wrong keyCheck -> transitions distinctly to auth-failed
-    legacyAwareness.setLocalState({
-        user: { name: 'V2 Wrong Password Peer' },
-        protocol: { version: 2, encrypted: true, keyCheck: wrongCheck }
-    })
-    syncAwareness(legacyAwareness, providerA.awareness)
-    assert.equal(first.p2pService.getRoomAuthInfo('qa08-room').status, 'auth-failed')
-
-    // Correct keyCheck -> transitions to authenticated
-    legacyAwareness.setLocalState({
-        user: { name: 'V2 Matching Peer' },
-        protocol: { version: 2, encrypted: true, keyCheck: check1 }
-    })
-    syncAwareness(legacyAwareness, providerA.awareness)
-    assert.equal(first.p2pService.getRoomAuthInfo('qa08-room').status, 'authenticated')
+    // A v3 room without desktop nativeVault also reports protocol-mismatch
+    const v3RoomId = 'v3-6236e250-56c9-4548-b095-fcdeacc16d5d-' + 'aa'.repeat(32)
+    const noVaultProvider = first.p2pService.connect(v3RoomId, docA, 'shared-secret')
+    assert.equal(noVaultProvider, null)
+    assert.equal(first.p2pService.getRoomAuthInfo(v3RoomId).status, 'protocol-mismatch')
 
     first.p2pService.disconnect('qa08-room')
     first.disableRoomEncryption('qa08-room')
     second.disableRoomEncryption('qa08-room')
-    legacyAwareness.destroy(); legacyDoc.destroy(); docA.destroy()
+    docA.destroy()
 })
 
 // ---------------------------------------------------------------------------
@@ -412,35 +444,18 @@ test('QA-08: v2 vs legacy message failure classification and keyCheck vs protoco
 // ---------------------------------------------------------------------------
 
 test('QA-09: generateRoomLink and parseRoomLink handle lock=1 and reject malformed links', () => {
-    const lockedUrl = first.p2pService.generateRoomLink('Design-Room_42', undefined, 'Design Sync', { passwordProtected: true })
-    assert.equal(lockedUrl, 'kalynt://join/design-room_42#n=Design%20Sync&lock=1')
-    assert.equal(lockedUrl.includes('p='), false, 'Password must never be embedded in lock=1 invite links')
-
-    const parsedLocked = first.p2pService.parseRoomLink(lockedUrl)
-    assert.deepEqual(parsedLocked, {
-        roomId: 'design-room_42',
-        password: undefined,
-        spaceName: 'Design Sync',
-        passwordProtected: true
-    })
-
-    const unlockedUrl = first.p2pService.generateRoomLink('OpenRoom', undefined, 'Open Space', { passwordProtected: false })
-    assert.equal(unlockedUrl, 'kalynt://join/openroom#n=Open%20Space')
-    const parsedUnlocked = first.p2pService.parseRoomLink(unlockedUrl)
-    assert.equal(parsedUnlocked?.passwordProtected, false)
-    assert.equal(parsedUnlocked?.roomId, 'openroom')
-
-    // Malformed / unsafe links must be rejected
+    const roomId = 'v3-6236e250-56c9-4548-b095-fcdeacc16d5d-' + 'e9'.repeat(32)
+    const base = `kalynt://join/${roomId}`
+    const lockedUrl = first.p2pService.generateRoomLink(roomId, undefined, 'Design Sync', { passwordProtected: true })
+    assert.equal(lockedUrl, base + '#n=Design%20Sync&lock=1')
+    assert.deepEqual(first.p2pService.parseRoomLink(lockedUrl), { roomId, spaceName: 'Design Sync', passwordProtected: true })
+    assert.equal(first.p2pService.parseRoomLink(base)?.passwordProtected, false)
+    assert.throws(() => first.p2pService.generateRoomLink('legacy'))
+    assert.throws(() => first.p2pService.generateRoomLink(roomId, 'secret'))
     const malformed = [
-        '',
-        'https://example.com/join/room-1',
-        'kalynt://settings/room-1',
-        'kalynt://join/',
-        'kalynt://join/../secret',
-        'kalynt://join/a/b/c',
-        'kalynt://join/room-1#javascript:alert(1)',
-        'kalynt://join/room-1?q=<script>alert(1)</script>',
-        'not a link at all'
+        '', 'kalynt://join/legacy', base.slice(0, -1), base + '?p=x', base + '#p=x', base + '#n=x&n=y',
+        base + '#n=%3Cscript%3E', base.replace('join/', 'join/../join/'), base.replace('join/', 'user@join/'),
+        base.replace('kalynt:', 'https:'), base + '#lock=0', base + '/x', base.replace('e9', 'g9')
     ]
     for (const bad of malformed) {
         assert.equal(first.p2pService.parseRoomLink(bad), null, `Expected malformed link to be rejected: ${bad}`)
@@ -454,104 +469,109 @@ test('QA-09: generateRoomLink and parseRoomLink handle lock=1 and reject malform
 })
 
 // ---------------------------------------------------------------------------
-// QA-10: Presence across provider reconnect / swap
+// QA-10: Presence across provider reconnect / swap (Protocol v3 MLS)
 // ---------------------------------------------------------------------------
 
 test('QA-10: room listeners and memberSyncService stay synchronized across provider reconnect', async () => {
-    const roomId = 'qa10-presence-room'
+    const ownerPeerId = 'a1'.repeat(32)
+    const roomId = `v3-11111111-2222-4333-8444-555555555555-${ownerPeerId}`
     const doc = new first.Doc()
     const seenProviders = []
     let latestPeerCount = -1
-
-    const initialProvider = first.p2pService.connect(roomId, doc, undefined)
-    const unsub = first.p2pService.addRoomListener(roomId, {
-        onProvider: p => seenProviders.push(p),
-        onPeers: peers => { latestPeerCount = peers.length }
-    })
-
-    // Seeded immediately on subscription
-    assert.equal(latestPeerCount, 0)
-
-    await first.memberSyncService.initializeSpace(roomId, doc, initialProvider.awareness, 'owner-10', 'Owner Ten')
-
-    // Reconnect (e.g. after setting a room password in Settings) replaces the WebrtcProvider
-    await first.initializeRoomEncryption(roomId, 'new-pass')
-    const reconnectedProvider = await first.p2pService.reconnect(roomId, 'new-pass', doc)
-    assert.ok(reconnectedProvider)
-    assert.notEqual(reconnectedProvider, initialProvider)
-    assert.equal(seenProviders.includes(reconnectedProvider), true)
-
-    // Rebind memberSyncService to the swapped awareness (as useYjs.ts onProvider does)
-    first.memberSyncService.updateAwareness(roomId, reconnectedProvider.awareness)
-
-    // Remote peer joins the NEW provider's awareness -> presence updates immediately
     const remoteDoc = new second.Doc()
     const remoteAwareness = new second.Awareness(remoteDoc)
-    remoteAwareness.setLocalState({
-        user: { id: 'guest-10', name: 'Guest Ten' },
-        protocol: {
-            version: 2,
-            encrypted: true,
-            keyCheck: first.encryptionService.getRoomKeyCheck(roomId)
+    let unsub = null
+
+    await withMockVault(createMockMlsVault({ localPeerId: ownerPeerId, mode: 'owner' }), async () => {
+        try {
+            const initialProvider = v3Peer.p2pService.connect(roomId, doc, undefined)
+            assert.ok(initialProvider)
+            const initialAuth = await v3Peer.p2pService.waitForRoomAuth(roomId, 200)
+            assert.equal(initialAuth.status, 'authenticated')
+            unsub = v3Peer.p2pService.addRoomListener(roomId, {
+                onProvider: p => seenProviders.push(p),
+                onPeers: peers => { latestPeerCount = peers.length }
+            })
+
+            // Seeded immediately on subscription
+            assert.equal(latestPeerCount, 0)
+
+            await v3Peer.memberSyncService.initializeSpace(roomId, doc, initialProvider.awareness, ownerPeerId, 'Owner Ten')
+
+            // Reconnect replaces the WebrtcProvider + MLS session cleanly
+            const reconnectedProvider = await v3Peer.p2pService.reconnect(roomId, 'new-pass', doc)
+            assert.ok(reconnectedProvider)
+            assert.notEqual(reconnectedProvider, initialProvider)
+            assert.equal(seenProviders.includes(reconnectedProvider), true)
+            const reconnectedAuth = await v3Peer.p2pService.waitForRoomAuth(roomId, 200)
+            assert.equal(reconnectedAuth.status, 'authenticated')
+
+            // Rebind memberSyncService to the swapped awareness (as useYjs.ts onProvider does)
+            v3Peer.memberSyncService.updateAwareness(roomId, reconnectedProvider.awareness)
+
+            // Remote peer joins the NEW provider's awareness -> presence updates immediately
+            remoteAwareness.setLocalState({
+                user: { id: 'guest-10', name: 'Guest Ten' },
+                peerIdentity: { peerId: 'bb'.repeat(32) },
+                protocol: { version: 3, encrypted: true }
+            })
+            syncAwareness(remoteAwareness, reconnectedProvider.awareness)
+
+            assert.equal(latestPeerCount, 1)
+            assert.equal(v3Peer.p2pService.getPeerCount(roomId), 1)
+            assert.equal(v3Peer.memberSyncService.getOnlineUsers(roomId).includes('guest-10'), true)
+        } finally {
+            unsub?.()
+            v3Peer.memberSyncService.cleanup(roomId)
+            v3Peer.p2pService.disconnect(roomId)
+            remoteAwareness.destroy(); remoteDoc.destroy()
         }
     })
-    syncAwareness(remoteAwareness, reconnectedProvider.awareness)
-
-    assert.equal(latestPeerCount, 1)
-    assert.equal(first.p2pService.getPeerCount(roomId), 1)
-    assert.equal(first.memberSyncService.getOnlineUsers(roomId).includes('guest-10'), true)
-
-    unsub()
-    first.memberSyncService.cleanup(roomId)
-    first.p2pService.disconnect(roomId)
-    first.disableRoomEncryption(roomId)
-    remoteAwareness.destroy(); remoteDoc.destroy(); doc.destroy()
+    doc.destroy()
 })
 
 // ---------------------------------------------------------------------------
-// QA-31: Auth status transitions & waitForRoomAuth
+// QA-31: Auth status transitions & waitForRoomAuth (Protocol v3 MLS)
 // ---------------------------------------------------------------------------
 
-test('QA-31: waitForRoomAuth distinguishes offline peers (key-configured), auth-failed, and authenticated', async () => {
-    const roomId = 'qa31-auth-room'
+test('QA-31: waitForRoomAuth distinguishes waiting (key-configured), auth-failed, and authenticated', async () => {
+    const ownerPeerId = 'bb'.repeat(32)
+    const guestPeerId = 'cc'.repeat(32)
     const doc = new first.Doc()
-    await first.initializeRoomEncryption(roomId, 'secret-31')
-    const provider = first.p2pService.connect(roomId, doc, 'secret-31')
 
-    // 1. All peers offline -> settles cleanly to key-configured (never falsely claims authenticated)
-    const offlineAuth = await first.p2pService.waitForRoomAuth(roomId, 60)
-    assert.equal(offlineAuth.status, 'key-configured')
-
-    // 2. Online peer with mismatched keyCheck -> settles immediately to auth-failed
-    const peerDoc = new second.Doc()
-    const peerAwareness = new second.Awareness(peerDoc)
-    const pendingFail = first.p2pService.waitForRoomAuth(roomId, 500)
-    peerAwareness.setLocalState({
-        user: { name: 'Owner' },
-        protocol: { version: 2, encrypted: true, keyCheck: 'mismatch-key-check' }
+    // 1. Guest waiting for owner's MLS Welcome -> settles cleanly to key-configured
+    const waitingRoom = `v3-31313131-1111-4333-8444-555555555555-${ownerPeerId}`
+    await withMockVault(createMockMlsVault({ localPeerId: guestPeerId, mode: 'guest' }), async () => {
+        const provider = first.p2pService.connect(waitingRoom, doc, 'secret-31')
+        assert.ok(provider)
+        const waitingAuth = await first.p2pService.waitForRoomAuth(waitingRoom, 60)
+        assert.equal(waitingAuth.status, 'key-configured')
+        first.p2pService.disconnect(waitingRoom)
     })
-    syncAwareness(peerAwareness, provider.awareness)
-    const failedAuth = await pendingFail
-    assert.equal(failedAuth.status, 'auth-failed')
 
-    // 3. Reconnect with matching key -> settles immediately to authenticated
-    const provider2 = await first.p2pService.reconnect(roomId, 'secret-31', doc)
-    const pendingOk = first.p2pService.waitForRoomAuth(roomId, 500)
-    peerAwareness.setLocalState({
-        user: { name: 'Owner' },
-        protocol: {
-            version: 2,
-            encrypted: true,
-            keyCheck: first.encryptionService.getRoomKeyCheck(roomId)
-        }
+    // 2. Removed/rejected MLS session -> settles immediately to auth-failed
+    const failedRoom = `v3-31313131-2222-4333-8444-555555555555-${ownerPeerId}`
+    await withMockVault(createMockMlsVault({ localPeerId: ownerPeerId, mode: 'error' }), async () => {
+        const provider = first.p2pService.connect(failedRoom, doc, 'secret-31')
+        assert.ok(provider)
+        const failedAuth = await first.p2pService.waitForRoomAuth(failedRoom, 200)
+        assert.equal(failedAuth.status, 'auth-failed')
+        first.p2pService.disconnect(failedRoom)
     })
-    syncAwareness(peerAwareness, provider2.awareness)
-    const okAuth = await pendingOk
-    assert.equal(okAuth.status, 'authenticated')
 
-    first.p2pService.disconnect(roomId)
-    first.disableRoomEncryption(roomId)
-    peerAwareness.destroy(); peerDoc.destroy(); doc.destroy()
+    // 3. Active MLS group -> settles immediately to authenticated with epoch & suite 0x0022
+    const activeRoom = `v3-31313131-3333-4333-8444-555555555555-${ownerPeerId}`
+    await withMockVault(createMockMlsVault({ localPeerId: ownerPeerId, mode: 'owner' }), async () => {
+        const provider = first.p2pService.connect(activeRoom, doc, 'secret-31')
+        assert.ok(provider)
+        const okAuth = await first.p2pService.waitForRoomAuth(activeRoom, 200)
+        assert.equal(okAuth.status, 'authenticated')
+        assert.equal(okAuth.epoch, 0)
+        assert.equal(okAuth.suite, 0x0022)
+        first.p2pService.disconnect(activeRoom)
+    })
+
+    doc.destroy()
 })
 
 // ---------------------------------------------------------------------------

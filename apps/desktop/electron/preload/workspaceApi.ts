@@ -293,6 +293,7 @@ export const workspaceApi = {
         stashPop: (repoPath: string) => ipcRenderer.invoke('git:stashPop', repoPath),
         stashList: (repoPath: string) => ipcRenderer.invoke('git:stashList', repoPath),
         commitFiles: (options: { repoPath: string; hash: string }) => ipcRenderer.invoke('git:commitFiles', options),
-        commitDiff: (options: { repoPath: string; hash: string; file?: string }) => ipcRenderer.invoke('git:commitDiff', options)
+        commitDiff: (options: { repoPath: string; hash: string; file?: string }) => ipcRenderer.invoke('git:commitDiff', options),
+        blameLine: (options: { repoPath: string; file: string; line: number }) => ipcRenderer.invoke('git:blameLine', options)
     }
 }

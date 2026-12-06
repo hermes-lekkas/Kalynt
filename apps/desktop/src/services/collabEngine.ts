@@ -4,7 +4,7 @@
 
 // Collaborative Editing Engine - Enhanced Yjs wrapper with advanced features
 import * as Y from 'yjs'
-import { IndexeddbPersistence } from 'y-indexeddb'
+import { openRoomPersistence, type RoomPersistence } from './roomPersistence'
 import { WebrtcProvider } from 'y-webrtc'
 import { p2pService } from './p2pService'
 
@@ -89,7 +89,7 @@ function applyTextDiff(yText: Y.Text, target: string): void {
 class CollaborativeEngine {
     private docs: Map<string, Y.Doc> = new Map()
     private docRooms: Map<string, string> = new Map()
-    private persistence: Map<string, IndexeddbPersistence> = new Map()
+    private persistence: Map<string, RoomPersistence> = new Map()
     private undoManagers: Map<string, Y.UndoManager> = new Map()
     private snapshots: Map<string, DocumentSnapshot[]> = new Map()
 
@@ -134,7 +134,7 @@ class CollaborativeEngine {
             const doc = new Y.Doc()
             this.docs.set(docId, doc)
 
-            const persistence = new IndexeddbPersistence(docId, doc)
+            const persistence = openRoomPersistence(docId, doc)
             this.persistence.set(docId, persistence)
 
             const editorText = doc.getText('editor-content')

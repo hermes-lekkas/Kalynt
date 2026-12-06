@@ -37,6 +37,13 @@ body {
     user-select: none;
 }
 
+html.is-theme-transitioning,
+html.is-theme-transitioning *,
+html.is-theme-transitioning *::before,
+html.is-theme-transitioning *::after {
+    transition: background-color 180ms var(--ease), color 180ms var(--ease), border-color 180ms var(--ease), box-shadow 180ms var(--ease) !important;
+}
+
 h1, h2, h3, h4, h5, h6 {
     font-size: inherit;
     font-weight: var(--fw-semibold);
@@ -216,7 +223,7 @@ pre {
 @keyframes k-pop-in {
     from {
         opacity: 0;
-        transform: translateY(-4px) scale(0.985);
+        transform: translateY(6px) scale(0.98);
     }
 }
 

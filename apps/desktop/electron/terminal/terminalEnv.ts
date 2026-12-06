@@ -151,24 +151,52 @@ export function buildEnhancedPath(): string {
             }
         }
     } else if (process.platform === 'darwin') {
-        // macOS: Ensure Homebrew and common dev paths are included
+        // macOS: Ensure Homebrew, Cargo, Go, and common version-manager shims precede /usr/bin
         const homeDir = process.env.HOME || `/Users/${process.env.USER}`
         const macPaths = [
             '/opt/homebrew/bin',
             '/opt/homebrew/sbin',
             '/usr/local/bin',
             '/usr/local/sbin',
-            `${homeDir}/.cargo/bin`,
             `${homeDir}/.local/bin`,
+            `${homeDir}/.cargo/bin`,
             `${homeDir}/go/bin`,
+            `${homeDir}/.volta/bin`,
+            `${homeDir}/.mise/shims`,
+            `${homeDir}/.asdf/shims`,
+            `${homeDir}/.pyenv/shims`,
+            `${homeDir}/.rbenv/shims`,
+            `${homeDir}/.fnm/current/bin`,
+            `${homeDir}/.bun/bin`,
+            `${homeDir}/.deno/bin`,
             '/Library/Apple/usr/bin'
         ]
+        const nvmRoot = path.join(homeDir, '.nvm', 'versions', 'node')
+        try {
+            if (fs.existsSync(nvmRoot)) {
+                const versions = fs.readdirSync(nvmRoot)
+                    .filter(v => /^v?\d+/.test(v))
+                    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+                if (versions[0]) macPaths.push(path.join(nvmRoot, versions[0], 'bin'))
+            }
+        } catch { /* ignore */ }
 
+        const existingParts = enhancedPath.split(':').filter(Boolean)
+        const seen = new Set<string>()
+        const ordered: string[] = []
         for (const p of macPaths) {
-            if (fs.existsSync(p) && !enhancedPath.includes(p)) {
-                enhancedPath = `${p}:${enhancedPath}`
+            if (!seen.has(p) && fs.existsSync(p)) {
+                seen.add(p)
+                ordered.push(p)
             }
         }
+        for (const p of existingParts) {
+            if (!seen.has(p)) {
+                seen.add(p)
+                ordered.push(p)
+            }
+        }
+        enhancedPath = ordered.join(':')
     }
 
     return enhancedPath
@@ -205,17 +233,23 @@ export function resolveSpawnTarget(options: {
 
     console.log(`[Terminal] Working directory: ${cwd}`)
 
-    const env = {
+    const rawEnv: Record<string, string | undefined> = {
         ...process.env,
         ...managedEnv(),
         ...options.env,
-        PATH: withManagedPath(buildEnhancedPath()),
         TERM: 'xterm-256color',
         COLORTERM: 'truecolor',
         KALYNT_TERMINAL: '1',
         KALYNT_TERMINAL_ID: options.id,
         LANG: process.platform === 'win32' ? 'en_US.UTF-8' : process.env.LANG || 'en_US.UTF-8'
     }
+    // Strip Windows case-variant `Path` duplicates before setting canonical `PATH`.
+    const env: { [key: string]: string } = {}
+    for (const [k, v] of Object.entries(rawEnv)) {
+        if (v === undefined || k.toLowerCase() === 'path') continue
+        env[k] = v
+    }
+    env.PATH = withManagedPath(buildEnhancedPath())
 
     return { shell, cwd, env }
 }

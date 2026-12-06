@@ -8,7 +8,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { app } from 'electron'
 import treeKill from 'tree-kill'
-import { findBinary, wrapWindowsCommand } from '../handlers/code-exec/binaries'
+import { findBinary, setEnvPath, wrapWindowsCommand } from '../handlers/code-exec/binaries'
 import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { createDefaultTaskProviders } from './taskProviders'
 import type { TaskDefinition, TaskExecution, TaskProvider } from './taskTypes'
@@ -80,7 +80,7 @@ async function killProcessTree(proc: import('node:child_process').ChildProcess):
             if (err) {
                 try {
                     if (process.platform === 'win32') {
-                        spawn('taskkill', ['/pid', String(pid), '/f', '/t'], { stdio: 'ignore' })
+                        spawn('taskkill', ['/pid', String(pid), '/f', '/t'], { stdio: 'ignore', windowsHide: true })
                     } else {
                         try {
                             process.kill(-pid, 'SIGKILL')
@@ -233,12 +233,11 @@ export class TaskRunnerService extends EventEmitter {
 
             const childProcess: ChildProcessWithoutNullStreams = spawn(command, args, {
                 cwd: taskCwd,
-                env: {
+                env: setEnvPath({
                     ...process.env,
                     ...managedEnv(),
-                    ...resolvedTask.env,
-                    PATH: enhancedPath
-                },
+                    ...resolvedTask.env
+                }, enhancedPath),
                 shell: isShellTask,
                 windowsHide: true,
                 windowsVerbatimArguments,

@@ -228,9 +228,12 @@ export class Uri {
     public readonly fragment: string
   ) {}
   get fsPath() {
-    return this.scheme === 'file'
-      ? (process.platform === 'win32' && /^\/[a-zA-Z]:/.test(this.path) ? this.path.substring(1) : this.path)
-      : this.path
+    if (this.scheme !== 'file') return this.path
+    if (process.platform === 'win32') {
+      const stripped = /^\/[a-zA-Z]:/.test(this.path) ? this.path.substring(1) : this.path
+      return stripped.replace(/\//g, '\\')
+    }
+    return this.path
   }
   toString() {
     return `${this.scheme}://${this.authority}${this.path}${this.query ? '?' + this.query : ''}${this.fragment ? '#' + this.fragment : ''}`

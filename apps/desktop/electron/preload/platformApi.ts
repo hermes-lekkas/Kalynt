@@ -4,6 +4,7 @@
  * Secure storage, runtimes, updates, extensions and generic IPC.
  */
 import { ipcRenderer, type IpcRendererEvent } from 'electron'
+import type { RoomMethod, RoomParams, RoomReply } from '../../shared/mls'
 import { subscribe } from './subscribe'
 import type { PerformanceAPI, PerformanceModeValue, SafeStorageAPI } from './types'
 
@@ -12,6 +13,22 @@ export const platformApi = {
     // ==========================================
     // Secure Storage APIs
     // ==========================================
+    nativeVault: {
+        room: (method: RoomMethod, params: RoomParams): Promise<RoomReply> => ipcRenderer.invoke('crypto:mls', method, params),
+        trustRoots: (): Promise<string[]> => ipcRenderer.invoke('crypto:trust-roots'),
+        identity: () => ipcRenderer.invoke('crypto:identity'),
+        peerId: (publicKey: string) => ipcRenderer.invoke('crypto:peer-id', publicKey),
+        sign: (context: string, data: string) => ipcRenderer.invoke('crypto:sign', context, data),
+        verify: (context: string, data: string, signature: string, publicKey: string) =>
+            ipcRenderer.invoke('crypto:verify', context, data, signature, publicKey),
+        status: () => ipcRenderer.invoke('crypto:vault-status'),
+        passphrase: (value: string, action: 'set' | 'unlock') => ipcRenderer.invoke('crypto:vault-passphrase', value, action),
+        lock: () => ipcRenderer.invoke('crypto:vault-lock'),
+        encryptRoom: (scope: string, data: Uint8Array) => ipcRenderer.invoke('crypto:room-encrypt', scope, data),
+        decryptRoom: (scope: string, data: string) => ipcRenderer.invoke('crypto:room-decrypt', scope, data),
+        encryptSnapshot: (scope: string, data: string) => ipcRenderer.invoke('crypto:aime-encrypt', scope, data),
+        decryptSnapshot: (scope: string, data: string) => ipcRenderer.invoke('crypto:aime-decrypt', scope, data),
+    },
     safeStorage: {
         isAvailable: () => ipcRenderer.invoke('safeStorage:isAvailable'),
         getBackendStatus: () => ipcRenderer.invoke('safeStorage:getBackendStatus'),

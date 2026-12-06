@@ -98,7 +98,8 @@ const run = (file: string, args: string[]) => new Promise<{ ok: boolean; out: st
 })
 
 async function socketAdapter(command: string, args: string[], port: number, cwd: string, env: NodeJS.ProcessEnv): Promise<DapConnection> {
-    const proc = spawn(command, args, { cwd, env, windowsHide: true })
+    const wrapped = wrapWindowsCommand(command, args)
+    const proc = spawn(wrapped.command, wrapped.args, { cwd, env, windowsHide: true, windowsVerbatimArguments: wrapped.windowsVerbatimArguments })
     let early = ''
     let spawnError: Error | null = null
     const appendEarly = (d: Buffer) => {
@@ -134,7 +135,8 @@ async function socketAdapter(command: string, args: string[], port: number, cwd:
 
 function stdioAdapter(command: string, args: string[], cwd: string, env: NodeJS.ProcessEnv): DapConnection {
     const conn = new DapConnection()
-    const proc = spawn(command, args, { cwd, env, windowsHide: true })
+    const wrapped = wrapWindowsCommand(command, args)
+    const proc = spawn(wrapped.command, wrapped.args, { cwd, env, windowsHide: true, windowsVerbatimArguments: wrapped.windowsVerbatimArguments })
     conn.attach(proc)
     return conn
 }

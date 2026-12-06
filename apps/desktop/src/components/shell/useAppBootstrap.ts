@@ -5,7 +5,7 @@
  * auto-update wiring, model listeners, root recovery flush, deep links
  * and live document theme synchronisation.
  */
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useAppStore, resolveTheme } from '../../stores/appStore'
 import { useModelStore } from '../../stores/modelStore'
 import { useNotificationStore } from '../../stores/notificationStore'
@@ -14,8 +14,8 @@ import { useUpdateStore } from '../../stores/updateStore'
 import { usePerformanceAcceleration } from '../../hooks/usePerformanceAcceleration'
 import { flushEditorStates, onRecoveryError } from '../../services/editorRecovery'
 import { setModelsDirectory } from '../../services/modelDownloadService'
-import { normalizeRoomId, p2pService } from '../../services/p2pService'
-import { hasRoomPassword, markEncryptionEnabled, migrateLegacyRoomPasswords, setVolatileRoomPassword } from '../../services/roomPasswordStore'
+import { p2pService } from '../../services/p2pService'
+import { migrateLegacyRoomPasswords } from '../../services/roomPasswordStore'
 import { logger } from '../../utils/logger'
 
 export function useAppBootstrap(): { ready: boolean } {
@@ -24,25 +24,44 @@ export function useAppBootstrap(): { ready: boolean } {
     const extensionTheme = useAppStore(s => s.extensionTheme)
     const initializeUpdates = useUpdateStore(s => s.initialize)
     const [ready, setReady] = useState(false)
+    const themeMountedRef = useRef(false)
     usePerformanceAcceleration()
 
     // Theme lives on <html> so portals, splash, and scrollbars stay in sync,
     // including live updates when following the OS colour scheme.
     useEffect(() => {
+        let fadeTimer: ReturnType<typeof setTimeout> | null = null
+        const triggerCrossFade = () => {
+            if (!themeMountedRef.current) {
+                themeMountedRef.current = true
+                return
+            }
+            const root = document.documentElement
+            root.classList.add('is-theme-transitioning')
+            if (fadeTimer) clearTimeout(fadeTimer)
+            fadeTimer = setTimeout(() => root.classList.remove('is-theme-transitioning'), 200)
+        }
         if (extensionTheme) {
+            triggerCrossFade()
             document.documentElement.dataset.theme = useAppStore.getState().resolvedTheme
-            return
+            return () => { if (fadeTimer) clearTimeout(fadeTimer) }
         }
         const apply = () => {
+            triggerCrossFade()
             const resolved = resolveTheme(theme)
             document.documentElement.dataset.theme = resolved
             useAppStore.getState().setResolvedTheme(resolved)
         }
         apply()
-        if (theme !== 'system' || typeof window.matchMedia !== 'function') return
+        if (theme !== 'system' || typeof window.matchMedia !== 'function') {
+            return () => { if (fadeTimer) clearTimeout(fadeTimer) }
+        }
         const mq = window.matchMedia('(prefers-color-scheme: light)')
         mq.addEventListener('change', apply)
-        return () => mq.removeEventListener('change', apply)
+        return () => {
+            mq.removeEventListener('change', apply)
+            if (fadeTimer) clearTimeout(fadeTimer)
+        }
     }, [theme, extensionTheme])
 
     useEffect(() => {
@@ -107,33 +126,17 @@ export function useAppBootstrap(): { ready: boolean } {
         const join = async (url: string) => {
             const parsed = p2pService.parseRoomLink(url)
             if (!parsed) {
-                logger.general.warn('Could not parse deep link', { url })
+                logger.general.warn('Could not parse workspace invitation')
                 useNotificationStore.getState().addNotification('That invite link could not be opened.', 'warning')
                 return
             }
 
-            const normalizedId = normalizeRoomId(parsed.roomId)
-            const storedPassword = await hasRoomPassword(normalizedId)
-
-            if (parsed.passwordProtected && !parsed.password && !storedPassword) {
-                useUiStore.getState().openJoinInvite({
-                    url,
-                    roomId: normalizedId,
-                    spaceName: parsed.spaceName,
-                    passwordProtected: true
-                })
-                return
-            }
-
-            if (parsed.password) {
-                // Keep the link password only in volatile in-memory storage (never persisted)
-                // so the room decrypts immediately on join.
-                setVolatileRoomPassword(normalizedId, parsed.password)
-                void markEncryptionEnabled(normalizedId)
-            }
-            const store = useAppStore.getState()
-            const existing = store.spaces.find(s => normalizeRoomId(s.id) === normalizedId)
-            store.setCurrentSpace(existing ?? store.createSpace(parsed.spaceName || 'Shared workspace', normalizedId))
+            useUiStore.getState().openJoinInvite({
+                url,
+                roomId: parsed.roomId,
+                spaceName: parsed.spaceName,
+                passwordProtected: parsed.passwordProtected
+            })
         }
 
         const onDomLink = (e: Event) => {

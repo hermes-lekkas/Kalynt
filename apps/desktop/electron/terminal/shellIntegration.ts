@@ -324,7 +324,8 @@ export class ShellIntegrationService extends EventEmitter {
                 if (baseEnv.ZDOTDIR) {
                     nextEnv.KALYNT_ZDOTDIR_ORIG = baseEnv.ZDOTDIR
                 }
-                return { args: [], env: nextEnv }
+                // Launch zsh as a login shell on macOS so ~/.zprofile (e.g. Homebrew shellenv) is sourced.
+                return { args: process.platform === 'darwin' ? ['-l'] : [], env: nextEnv }
             }
         } catch (error) {
             console.error('[ShellIntegration] Failed to prepare shell integration files:', error)

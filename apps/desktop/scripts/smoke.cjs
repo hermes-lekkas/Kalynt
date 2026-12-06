@@ -196,6 +196,72 @@ async function run() {
             await window.webContents.executeJavaScript('window.__smokeStopOff()')
         }
     })
+    await check('v3 vault migrates OS-backed secrets and authenticates snapshots and identities', async () => {
+        const profile = app.getPath('userData')
+        const encrypted = require('electron').safeStorage.encryptString('migration-only-fixture').toString('base64')
+        fs.writeFileSync(path.join(profile, 'secure-keys.json'), JSON.stringify({ apiKey_migrationfixture: encrypted }))
+        const result = await call('safeStorage.hasKey', 'apiKey_migrationfixture')
+        assert.equal(result.hasKey, true, JSON.stringify(result))
+        assert.ok(fs.existsSync(path.join(profile, 'secure-keys.v2.migrated.bak')))
+        assert.ok(!fs.existsSync(path.join(profile, 'secure-keys.json')))
+        assert.ok(!fs.readFileSync(path.join(profile, 'vault.v3.json'), 'utf8').includes('migration-only-fixture'))
+        assert.equal((await call('safeStorage.get', 'apiKey_migrationfixture')).value, null)
+        const blob = await call('nativeVault.encryptSnapshot', '/fixture/workspace', 'snapshot fixture')
+        assert.equal(await call('nativeVault.decryptSnapshot', '/fixture/workspace', blob), 'snapshot fixture')
+        await assert.rejects(call('nativeVault.decryptSnapshot', '/other/workspace', blob))
+        const identity = await call('nativeVault.identity')
+        assert.equal(identity.peerId.length, 64)
+        const data = Buffer.from('integration test').toString('base64')
+        const sig = await call('nativeVault.sign', 'peer-payload', data)
+        assert.equal(await call('nativeVault.verify', 'peer-payload', data, sig, identity.publicKey), true)
+        assert.equal(await call('nativeVault.verify', 'peer-message', data, sig, identity.publicKey), false)
+        assert.equal((await call('safeStorage.get', 'kalynt:internal:identity:v3')).success, false)
+        await call('safeStorage.delete', 'apiKey_migrationfixture')
+    })
+    await check('legacy Yjs edits migrate to ciphertext and survive reopen', async () => {
+        const bundle = await require('esbuild').build({
+            stdin: { contents: "export { openRoomPersistence } from './src/services/roomPersistence'; export * as Y from 'yjs'", resolveDir: desktop },
+            bundle: true, write: false, format: 'iife', globalName: 'roomFixture', platform: 'browser',
+        })
+        await window.webContents.executeJavaScript(bundle.outputFiles[0].text)
+        await window.webContents.executeJavaScript(`(async () => {
+            const { Y, openRoomPersistence } = roomFixture
+            const name = 'kalynt-migration-fixture'
+            const doc = new Y.Doc()
+            doc.getText('test').insert(0, 'original')
+            const legacy = await new Promise((ok, no) => {
+                const r = indexedDB.open(name, 1)
+                r.onupgradeneeded = () => r.result.createObjectStore('updates', { autoIncrement: true })
+                r.onsuccess = () => ok(r.result)
+                r.onerror = () => no(r.error)
+            })
+            await new Promise((ok, no) => {
+                const tx = legacy.transaction('updates','readwrite')
+                tx.objectStore('updates').add(Y.encodeStateAsUpdate(doc))
+                tx.oncomplete = ok
+                tx.onabort = () => no(tx.error)
+            })
+            legacy.close()
+            const read = async () => {
+                const d = new Y.Doc()
+                const p = openRoomPersistence(name,d)
+                await new Promise((ok,no) => { p.on('synced',ok); p.on('error',no) })
+                return [d,p]
+            }
+            const [a,p] = await read()
+            if (a.getText('test').toString() !== 'original') throw Error('Legacy edit missing')
+            a.getText('test').insert(8, '-v3')
+            await p.destroy()
+            const [b,q] = await read()
+            if (b.getText('test').toString() !== 'original-v3') throw Error('Encrypted edit missing')
+            await q.destroy()
+            const db = await new Promise(ok => { const r = indexedDB.open(name); r.onsuccess = () => ok(r.result) })
+            const all = name => new Promise(ok => { const r = db.transaction(name).objectStore(name).getAll(); r.onsuccess = () => ok(r.result) })
+            const legacyRows = await all('legacy-updates'), sealed = await all('encrypted-updates')
+            db.close()
+            if (legacyRows.length || !sealed.length || sealed.some(v => typeof v !== 'string')) throw Error('Plaintext updates left on disk')
+        })()`)
+    })
     await check('model setup begins unconfigured', async () => {
         assert.equal((await call('ai.localServerStatus')).configured, false)
         const keys = await call('ai.keyStatus')

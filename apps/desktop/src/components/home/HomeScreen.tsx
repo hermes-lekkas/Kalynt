@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { useMemo, useState } from 'react'
-import { FolderOpen, GitBranch, LogIn, Plus } from 'lucide-react'
+import { ChevronRight, Cpu, FolderOpen, GitBranch, HardDrive, LogIn, Plus, ShieldCheck } from 'lucide-react'
 import { useAppStore } from '../../stores/appStore'
 import { useUiStore } from '../../stores/uiStore'
 import { useWorkspaceFolderStore } from '../../stores/workspaceFolderStore'
@@ -35,11 +35,19 @@ export function HomeScreen() {
         <div className="home">
             <div className="home__inner">
                 <header className="home__header">
-                    <div className="home__brand"><img src={LOGO_URL} alt="" width={24} height={24} /> Kalynt</div>
+                    <div className="home__brand">
+                        <img src={LOGO_URL} alt="" width={24} height={24} />
+                        <span>Kalynt</span>
+                        <span className="home__version" title="Kalynt v3.0 Post-Quantum Release">v3.0</span>
+                        <span className="home__trust-pill">
+                            <ShieldCheck size={12} aria-hidden />
+                            Post-Quantum
+                        </span>
+                    </div>
                     <h1 className="home__title">{spaces.length === 0 ? 'Open a project' : 'Workspaces'}</h1>
                     {spaces.length === 0 && (
                         <p className="home__lede">
-                            Work with your local files, connect a model when you need it, and invite a teammate from the workspace.
+                            Work with your local files, connect a model when you need it, and invite a teammate over post-quantum encrypted rooms.
                         </p>
                     )}
                     <div className="home__actions">
@@ -72,6 +80,26 @@ export function HomeScreen() {
                     )}
                 </header>
 
+                {spaces.length === 0 && (
+                    <section className="home__pillars" aria-label="Capabilities">
+                        <div className="home__pillar">
+                            <span className="home__pillar-icon"><HardDrive size={15} aria-hidden /></span>
+                            <h3>Local-first workspace</h3>
+                            <p>Your code, Git history, and terminal stay on disk with native Rust indexing and instant search.</p>
+                        </div>
+                        <div className="home__pillar">
+                            <span className="home__pillar-icon"><ShieldCheck size={15} aria-hidden /></span>
+                            <h3>Post-Quantum P2P</h3>
+                            <p>Peer-to-peer rooms protected by OpenMLS ML-KEM-1024, ML-DSA-87 identities, and AES-256-GCM-SIV vaults.</p>
+                        </div>
+                        <div className="home__pillar">
+                            <span className="home__pillar-icon"><Cpu size={15} aria-hidden /></span>
+                            <h3>Local &amp; cloud AI</h3>
+                            <p>Run GGUF models offline with GPU acceleration or connect your own provider keys whenever you want.</p>
+                        </div>
+                    </section>
+                )}
+
                 {spaces.length > 0 && (
                     <section className="home__section" aria-labelledby="home-recent">
                         <div className="home__section-head">
@@ -87,7 +115,10 @@ export function HomeScreen() {
                 )}
 
                 <details className="home__machine">
-                    <summary>Models and runtimes on this machine</summary>
+                    <summary>
+                        <ChevronRight size={14} className="home__machine-chevron" aria-hidden />
+                        <span>Models and runtimes on this machine</span>
+                    </summary>
                     <MachineSummary />
                 </details>
             </div>

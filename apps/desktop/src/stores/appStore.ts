@@ -7,6 +7,7 @@ import { WorkspaceCategoryId } from '../types/workspaceCategories'
 import { logger } from '../utils/logger'
 import type { ProviderId } from '../types/aiProtocol'
 import { PROVIDER_IDS } from '../types/aiProviders'
+import { newSecureRoomId, roomOwner } from '../services/secureRoomId'
 import { useMemberStore } from './memberStore'
 import {
     ensureExtensionThemeWatchers,
@@ -48,6 +49,7 @@ export interface Space {
     name: string
     createdAt: number
     category: WorkspaceCategoryId
+    passwordProtected?: boolean
 }
 
 /** Which providers have a key in secure storage. The keys stay in the main process. */
@@ -81,7 +83,7 @@ interface AppState {
     // Actions
     initialize: () => Promise<void>
     setCurrentSpace: (space: Space | null) => void
-    createSpace: (name: string, spaceId?: string, category?: WorkspaceCategoryId) => Space
+    createSpace: (name: string, spaceId?: string, category?: WorkspaceCategoryId, options?: { passphrase?: string; passwordProtected?: boolean }) => Promise<Space>
     deleteSpace: (id: string) => void
     renameSpace: (id: string, name: string) => void
     setConnectedPeers: (peers: Peer[]) => void
@@ -112,7 +114,7 @@ export const useAppStore = create<AppState>()(
     persist(
         (set, get) => ({
             isInitialized: false,
-            version: '2.2.0',
+            version: '3.0.0',
             spaces: [],
             currentSpace: null,
             apiKeys: {},
@@ -200,7 +202,17 @@ export const useAppStore = create<AppState>()(
 
             setCurrentSpace: (space) => set({ currentSpace: space }),
 
-            createSpace: (name, spaceId, category = 'programming') => {
+            createSpace: async (name, spaceId, category = 'programming', options = {}) => {
+                if (spaceId && !roomOwner(spaceId)) throw new Error('Ask the owner for a new v3 workspace invitation.')
+                const browser = window.electronAPI?.platform === 'browser'
+                if (spaceId && browser) throw new Error('Open the desktop app to join a shared workspace.')
+                const id = spaceId ?? (browser ? crypto.randomUUID() : await newSecureRoomId())
+                if (!spaceId && !browser) {
+                    const vault = window.electronAPI?.nativeVault
+                    const owner = roomOwner(id)
+                    if (!vault || !owner) throw new Error('Unlock the native vault to create a shared workspace.')
+                    await vault.room('mls_create', { scope: id, owner, passphrase: options.passphrase })
+                }
                 const { spaces } = get()
 
                 // Check if space with this ID already exists (for joining)
@@ -210,7 +222,8 @@ export const useAppStore = create<AppState>()(
                 }
 
                 const newSpace: Space = {
-                    id: spaceId || (typeof crypto !== 'undefined' && crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).substring(2)),
+                    id,
+                    passwordProtected: Boolean(options.passphrase || options.passwordProtected),
                     name,
                     createdAt: Date.now(),
                     category

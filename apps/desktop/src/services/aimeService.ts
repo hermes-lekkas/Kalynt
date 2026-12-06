@@ -88,12 +88,13 @@ class AIMEService {
      */
     private openDB(): Promise<IDBDatabase> {
         return new Promise((resolve, reject) => {
-            const request = indexedDB.open('kalynt-aime-db', 1)
+            const request = indexedDB.open('kalynt-aime-db', 2)
             request.onupgradeneeded = () => {
                 const db = request.result
-                if (!db.objectStoreNames.contains('aime-index')) {
-                    db.createObjectStore('aime-index', { keyPath: 'workspacePath' })
-                }
+                // v1 contains only derived file indexes. Rebuild them from the workspace
+                // so unopened workspaces also cease retaining their plaintext snapshots.
+                if (db.objectStoreNames.contains('aime-index')) db.deleteObjectStore('aime-index')
+                db.createObjectStore('aime-index', { keyPath: 'workspacePath' })
             }
             request.onsuccess = () => resolve(request.result)
             request.onerror = () => reject(new Error(request.error?.message || 'AIME IndexedDB failed'))
@@ -107,10 +108,14 @@ class AIMEService {
         if (!this.workspacePath) return
         if (expectedGen !== undefined && expectedGen !== this.workspaceGen) return
         const targetWorkspace = this.workspacePath
-        const snapshot = this.index
+        const snapshot = JSON.stringify(this.index)
         let db: IDBDatabase | null = null
         try {
             db = await this.openDB()
+            if (expectedGen !== undefined && expectedGen !== this.workspaceGen) return
+            const api = window.electronAPI?.nativeVault
+            if (!api) return
+            const sealed = await api.encryptSnapshot(targetWorkspace, snapshot)
             if (expectedGen !== undefined && expectedGen !== this.workspaceGen) return
             const database = db
             await new Promise<void>((resolve, reject) => {
@@ -118,7 +123,7 @@ class AIMEService {
                 const store = transaction.objectStore('aime-index')
                 store.put({
                     workspacePath: targetWorkspace,
-                    index: snapshot,
+                    sealed,
                     timestamp: Date.now()
                 })
                 transaction.oncomplete = () => resolve()
@@ -141,13 +146,17 @@ class AIMEService {
         try {
             db = await this.openDB()
             const database = db
-            return await new Promise<IndexedFile[] | null>((resolve) => {
+            const sealed = await new Promise<string | null>((resolve) => {
                 const transaction = database.transaction(['aime-index'], 'readonly')
                 const store = transaction.objectStore('aime-index')
                 const request = store.get(path)
-                request.onsuccess = () => resolve(request.result?.index || null)
+                request.onsuccess = () => resolve(request.result?.sealed ?? null)
                 request.onerror = () => resolve(null)
             })
+            const api = window.electronAPI?.nativeVault
+            if (!sealed || !api) return null
+            const decoded = JSON.parse(await api.decryptSnapshot(path, sealed))
+            return Array.isArray(decoded) ? decoded : null
         } catch {
             return null
         } finally {
@@ -332,7 +341,10 @@ class AIMEService {
                     })
                     if (gen !== this.workspaceGen) return
                     const nativeFiles = Array.isArray(nativeResult?.files) ? nativeResult.files : null
-                    if (nativeResult?.success && nativeFiles) {
+                    // Only accept native indexing if the backend actually extracted symbols
+                    // (the Node fallback omits `symbols`, which would otherwise poison IndexedDB with empty symbols).
+                    const hasNativeSymbols = nativeFiles !== null && (nativeFiles.length === 0 || nativeFiles.some((e: any) => Array.isArray(e?.symbols)))
+                    if (nativeResult?.success && nativeFiles && hasNativeSymbols) {
                         for (const entry of nativeFiles) {
                             if (!entry?.path) continue
                             const symbols: CodeSymbol[] = (entry.symbols || []).map((s: any) => ({

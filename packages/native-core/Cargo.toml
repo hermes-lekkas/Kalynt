@@ -1,12 +1,56 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 [package]
 name = "kalynt-core"
-version = "2.2.0"
+version = "3.0.0"
 edition = "2021"
-description = "Zero-dependency native Rust acceleration engine for Kalynt IDE"
+description = "Native cryptography and acceleration engine for Kalynt IDE"
 license = "AGPL-3.0-only"
 
+rust-version = "1.94"
+
 [dependencies]
+openmls = { git = "https://github.com/openmls/openmls", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["draft-ietf-mls-pq-ciphersuites"] }
+openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["draft-ietf-mls-pq-ciphersuites"] }
+aes = { version = "0.8", features = ["zeroize"] }
+ed25519-dalek = { version = "2.2", features = ["zeroize"] }
+ml-dsa = { version = "0.1.2", features = ["zeroize"] }
+slh-dsa = { version = "0.2", features = ["zeroize"] }
+rand = { version = "0.10", default-features = false, features = ["sys_rng"] }
+serde_json_canonicalizer = "0.4"
+aes-gcm-siv = "0.11"
+argon2 = { version = "0.5", features = ["zeroize"] }
+base64 = "0.22"
+blake3 = { version = "1", features = ["pure", "zeroize"] }
+getrandom = "0.2"
+hkdf = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+sha2 = "0.10"
+sha3 = "0.10"
+subtle = "2"
+tempfile = "3"
+zeroize = { version = "1", features = ["derive"] }
+
+# Optimize heavy post-quantum and memory-hard crates during debug/test runs
+# so `cargo test --locked` (including SLH-DSA-SHAKE-256s and Argon2id) completes in seconds.
+[profile.dev.package.slh-dsa]
+opt-level = 3
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.ml-dsa]
+opt-level = 3
+
+[profile.dev.package.openmls_rust_crypto]
+opt-level = 3
+
+[profile.dev.package.blake3]
+opt-level = 3
+
+[profile.dev.package.sha3]
+opt-level = 3
 
 [profile.release]
 opt-level = 3

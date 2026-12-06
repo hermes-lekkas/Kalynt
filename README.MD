@@ -12,7 +12,7 @@
   </p>
 
   [![License: AGPL v3](https://img.shields.io/badge/License-AGPL_v3-blue.svg)](https://www.gnu.org/licenses/agpl-3.0)
-  [![Version](https://img.shields.io/badge/version-v2.2.0-green)](https://github.com/hermes-lekkas/Kalynt/releases)
+  [![Version](https://img.shields.io/badge/version-v3.0.0-green)](https://github.com/hermes-lekkas/Kalynt/releases)
   [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20Windows%20%7C%20macOS-lightgrey)](https://github.com/hermes-lekkas/Kalynt/releases)
   [![PRs Welcome](https://img.shields.io/badge/PRs-welcome-brightgreen.svg)](./CONTRIBUTING.md)
   [![Reddit](https://img.shields.io/badge/reddit-r%2FKalynt__IDE-FF4500?logo=reddit)](https://reddit.com/r/Kalynt_IDE)
@@ -83,33 +83,40 @@ For code edits, use **Ask before changes**, inspect every proposed diff, and run
 
 ### Footprint, Hardware & Privacy Notes
 
-- **Installer size vs. installed footprint:** Compressed installers and extracted disk footprints differ significantly. On Linux x64, pre-release 2.1 builds measure ~312 MB (`.deb`) and ~502 MB (AppImage) compressed, expanding to ~1.12 GB on disk (down from 2.0.0's 328 MB `.deb`, 542 MB AppImage, and 1.38 GB extracted footprint; `app.asar` dropped from 201 MB to 29.5 MB). Final platform sizes are measured from published 2.1.0 release assets.
+- **First-launch OS trust notes (unsigned community builds):**
+  - **Linux (Ubuntu 24.04+):** Ubuntu's AppArmor `unprivileged_userns` restriction can block Electron AppImages (`FATAL:setuid_sandbox_host.cc`). Prefer the `.deb` package, or launch the AppImage with `--no-sandbox`.
+  - **macOS (Apple Silicon · Sequoia 15 / Tahoe 26):** Drag `Kalynt.app` from the `.dmg` to `/Applications`, then clear browser quarantine once (no Apple Developer ID required): `xattr -cr /Applications/Kalynt.app` (or approve in **System Settings → Privacy & Security → Open Anyway**). Downloads via `curl` in Terminal skip quarantine automatically.
+  - **Windows:** Choose **More info → Run anyway** on the SmartScreen prompt for unsigned community releases.
+- **Installer size vs. installed footprint:** Compressed installers and extracted disk footprints differ significantly depending on platform and bundled native modules (including `node-llama-cpp` and `kalynt-core`). Exact sizes are published alongside each release on GitHub Releases.
 - **Local AI memory:** GGUF model files download separately and display exact size and estimated RAM requirements in the model manager. Leave headroom for your OS, IDE, and project tools. Small models work well for explanations and quick questions; larger models are better suited to multi-file edits and tool use.
 - **Privacy boundary:** Local GGUF inference stays on your device. Loopback server connections target only this machine (note that Ollama can proxy remote models depending on your Ollama config). Cloud mode sends request context directly from Electron's main process to your selected provider. Collaboration syncs directly over WebRTC; set a room password to enable end-to-end encryption. Network access is also used for downloads, update checks, and agent web tools.
 
 ---
 
-## Highlights in v2.2.0
+## Highlights in v3.0.0
 
-- **Cross-platform runtime & packaging fixes:**
-  - **Sandboxed preload reliability:** Fixed a crash on startup in sandboxed renderers caused by importing `node:crypto` in the preload bundle, now guarded with automated regression coverage.
-  - **macOS terminal & packaged inference fixes:** Fixed `node-pty` `spawn-helper` executable permissions on macOS (resolving `posix_spawnp failed`) and bundled nested `node-llama-cpp` dependencies (such as `slice-ansi`) in packaged builds across all platforms.
-  - **Offline TypeScript execution:** Standalone `.ts` files now execute directly with Node's native TypeScript type stripping (`>=22.6`) before falling back to `npx`, eliminating offline hangs.
-- **Native Rust Core & MCP support:**
-  - **Rust native core (`packages/native-core`):** Optional `kalynt-core` sidecar binary built and packaged across Linux, Windows, and macOS for fast workspace indexing and search.
-  - **Model Context Protocol (MCP) client:** Connect workspace-scoped stdio MCP servers via `.kalynt/mcp.json` directly into Kalynt's AI agent toolset.
-- **Security hardening & dependency modernization:**
-  - Upgraded to **Electron 42**, **Vite 7.3**, **ESLint 10**, **`electron-builder` 26**, **`simple-git` 4**, and **`electron-updater` 6.8**, eliminating all runtime npm audit vulnerabilities and Vite mixed static/dynamic chunk warnings.
-  - Resolved all 17 CodeQL static-analysis findings: replaced regex HTML stripping with a linear-time state-machine parser (`htmlToText.ts`), enforced strict `http:`/`https:` URL allowlisting on agent web fetches, removed `COMSPEC` environment lookups in binary resolution, replaced `extract-zip` with a traversal-safe zip extractor (`safeZip.ts`), and added strict environment filtering for `simple-git` v4.
-- **Community & contributor experience:** Added a welcoming [Contributing Guide](./CONTRIBUTING.md), [Support Guide](./.github/SUPPORT.md), [Pull Request template](./.github/PULL_REQUEST_TEMPLATE.md), and a [First-Session Feedback](https://github.com/hermes-lekkas/Kalynt/issues/new?template=first_session_feedback.md) issue template.
+- **Post-Quantum Cryptography Architecture (Rust Native Core):**
+  - **Local Credential & Snapshot Vault:** Native Rust `AES-256-GCM-SIV` authenticated vault with `Argon2id` (128–256 MiB) KDF, `HKDF-SHA-512` domain separation, and `BLAKE3` / `SHA-3-512` integrity verification for OS-keychain migration, AIME indexes, and encrypted Yjs room persistence.
+  - **Post-Quantum Multi-Peer Rooms (Protocol v3):** Standards-track **OpenMLS RFC 9420** (`draft-ietf-mls-pq-ciphersuites`, Suite `0x0022`: `ML-KEM-1024` / `AES-256-GCM` / `SHA-384` / `ML-DSA-87`) with genesis owner pinning (`v3-<uuid>-<ownerPeerId>`), chunked `MlsRelayMailbox`, External PSK room passwords, and main-process interactive admission dialogs.
+  - **Composite Identities & Offline Root of Trust:** Composite `Ed25519 + ML-DSA-87` device signing keys and pinned `SLH-DSA-SHAKE-256s` root-of-trust verification for release artifacts and extensions.
+- **Cross-OS Glassmorphism & UX Polish:**
+  - Refined translucent frosted glass chrome, subtle atmospheric depth, specular rim lighting, and smooth 180ms theme cross-fades across **Paper**, **Graphite**, **Black**, and **AMOLED Black** on macOS, Windows, and Linux.
+  - Interactive **Post-Quantum Security Shield** popover in the status bar (live MLS epoch, cipher suite, copyable 4-char fingerprint blocks, and 1-click key rotation) alongside structured Security & About v3.0 dashboards and an elevated Home experience.
+- **Next-Gen AI & IDE Editing Workflows:**
+  - **Floating Glass Inline Edit (`Cmd/Ctrl+K`):** Edit or generate code directly in Monaco with a live unified diff preview and single-step `Cmd/Ctrl+Z` undo across local GGUF, Ollama/LM Studio, and BYOK cloud providers.
+  - **Rich `@` Context & Project Rules:** Attach live diagnostics (`@problems`), working Git diffs (`@git`), and recent terminal output (`@terminal`) in Agent chat; auto-load workspace conventions from `KALYNT.md`, `.kalynt/rules/*.md`, and `.kalynt/skills/*/SKILL.md`.
+  - **Plan-Before-Edit, Review Bar & Inline Git Blame:** Toggle Plan-first agent mode, inspect multi-file Agent changes from a floating frosted diff review bar above the editor, and see debounced inline Git blame annotations on the active line.
+- **macOS Developer Experience & Supply-Chain Hardening:**
+  - Full macOS Sequoia / Tahoe developer polish (Finder `PATH` hydration, native fullscreen titlebar gutter collapse, Xcode CLT / JDK stub guards, native Metal GPU query in `KalyntHelper`, and FSEvents symlink canonicalization).
+  - Zero-click `.kalynt/mcp.json` workspace approval boundary, `CODEOWNERS`, Dependabot cooldowns, `cargo-deny`, and automated CI supply-chain / Trojan-Source security audits.
 
-See [CHANGELOG.md](./CHANGELOG.md) for the complete release history (including v2.1.0 collaboration protocol v2 and editor recovery).
+See [CHANGELOG.md](./CHANGELOG.md) for the complete release history (including v2.2.0 and v2.1.0).
 
-### Upgrading from 2.0.0
+### Upgrading to v3.0.0
 
 > [!IMPORTANT]
-> - **Save open files before updating from 2.0.0.** Kalynt 2.0.0 predates the editor draft recovery service, so unsaved edits open in 2.0.0 are not migrated. From 2.1.0 onward, unsaved buffers survive workspace switches and normal restarts.
-> - **Encrypted rooms require all peers to upgrade together.** Kalynt 2.1.0 introduces protocol v2 (deterministic room salt + PBKDF2→HKDF). Mixed 2.0.0/2.1.0 encrypted rooms are unsupported and clearly flagged as a protocol mismatch. Legacy 2.0.0 encrypted team chat history cannot be decrypted with protocol v2 keys; start a fresh encrypted room or archive legacy chat after upgrading (workspace files and local AI agent sessions are unaffected).
+> - **Fresh Post-Quantum Rooms:** Kalynt v3.0.0 introduces Protocol v3 (OpenMLS `0x0022` `ML-KEM-1024`). Legacy v2 rooms remain readable locally, while collaborative sessions require creating a fresh v3 room and sharing a new `kalynt://join/v3-...` invite link so all peers use post-quantum encryption with no downgrade path.
+> - **Automatic Vault Migration:** Existing OS-keychain API keys and local Yjs workspace edits migrate cleanly into the native Rust `AES-256-GCM-SIV` vault on first launch.
 
 **Preserved across an in-place upgrade (same user-data profile):** workspace folders and workspace list, saved agent conversations, open/pinned tabs, theme and layout preferences, installed extensions, downloaded local models and settings, saved room passwords, and OS keychain API keys (`safeStorage`).
 
@@ -148,10 +155,10 @@ Built-in TypeScript and JavaScript language support works out of the box. The fo
 | Platform | Artifacts | Verification Status |
 | --- | --- | --- |
 | **Linux (x86-64)** | `.AppImage`, `.deb` | End-to-end verified on Ubuntu across development and packaged builds (editor, Git, PTY terminal, Python/C/C++/Go debug fixtures, LSPs, local GGUF inference, Rust core, and P2P collaboration). |
-| **Windows (x64)** | NSIS `.exe` (`Kalynt-Setup-2.2.0.exe`) | Built by CI (`windows-2022`) including Rust `kalynt-core.exe`, and covered by cross-platform unit, lint, and type-check CI jobs. Native installer signing tracked separately. |
+| **Windows (x64)** | NSIS `.exe` (`Kalynt-Setup-3.0.0.exe`) | Built by CI (`windows-2022`) including Rust `kalynt-core.exe`, and covered by cross-platform unit, lint, and type-check CI jobs. Native installer signing tracked separately. |
 | **macOS** | `.dmg`, `.zip` (+ `latest-mac.yml`) | Built and UI/IPC smoke-tested on CI (`macos-latest` Apple Silicon) including the Swift native helper (`packages/native-macos`), Rust `kalynt-core`, and PTY terminal verification. Native Apple signing and notarization tracked separately. |
 
-**macOS updates:** In-app macOS auto-updates via `electron-updater` require a code-signed release `.zip` archive alongside the `.dmg`. Kalynt 2.2.0 builds both targets; users on unsigned or manual installs should download the latest `.dmg` directly from [GitHub Releases](https://github.com/hermes-lekkas/Kalynt/releases).
+**macOS updates:** In-app macOS auto-updates via `electron-updater` require a code-signed release `.zip` archive alongside the `.dmg`. Kalynt 3.0.0 builds both targets; users on unsigned or manual installs should download the latest `.dmg` directly from [GitHub Releases](https://github.com/hermes-lekkas/Kalynt/releases).
 
 Local GGUF models use GPU acceleration where `node-llama-cpp` supports it (CUDA, Vulkan, Metal) and fall back to CPU automatically.
 

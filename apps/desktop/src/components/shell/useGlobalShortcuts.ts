@@ -42,10 +42,15 @@ export function useGlobalShortcuts() {
             } else if (mod && e.shiftKey && !e.altKey && key === 'x') {
                 e.preventDefault()
                 ui.openExtensions()
-            } else if (mod && e.altKey && !e.shiftKey && inWorkspace && ['1', '2', '3', '4'].includes(key)) {
-                e.preventDefault()
-                const views = ['code', 'tasks', 'history', 'files'] as const
-                useLayoutStore.getState().setMainView(views[Number(key) - 1])
+            } else if (mod && e.altKey && !e.shiftKey && inWorkspace) {
+                // Match e.code as well as e.key so macOS Option-composed glyphs (¡, ™, £, ¢) still switch views.
+                const digitMatch = /^Digit([1-4])$/.exec(e.code)
+                const digit = digitMatch ? digitMatch[1] : (['1', '2', '3', '4'].includes(key) ? key : null)
+                if (digit) {
+                    e.preventDefault()
+                    const views = ['code', 'tasks', 'history', 'files'] as const
+                    useLayoutStore.getState().setMainView(views[Number(digit) - 1])
+                }
             }
         }
         window.addEventListener('keydown', onKeyDown)

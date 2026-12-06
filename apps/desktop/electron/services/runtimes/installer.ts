@@ -117,13 +117,20 @@ export async function runRustup(
 export function versionOf(exePath: string, runtimeId: string, extraEnv?: Record<string, string>): Promise<string | null> {
     const args = runtimeId === 'go' || runtimeId === 'zig' ? ['version'] : runtimeId === 'java' ? ['-version'] : ['--version']
     const binDir = path.dirname(exePath)
-    const env: NodeJS.ProcessEnv = {
-        ...process.env,
-        ...extraEnv,
-        PATH: [binDir, process.env.PATH || ''].filter(Boolean).join(path.delimiter)
+    const rawEnv: NodeJS.ProcessEnv = { ...process.env, ...extraEnv }
+    const env: NodeJS.ProcessEnv = {}
+    let existingPath = ''
+    for (const [k, v] of Object.entries(rawEnv)) {
+        if (k.toLowerCase() === 'path') {
+            if (typeof v === 'string' && v) existingPath = v
+            continue
+        }
+        env[k] = v
     }
+    env.PATH = [binDir, existingPath].filter(Boolean).join(path.delimiter)
+    const isWinCmd = process.platform === 'win32' && /\.(cmd|bat)$/i.test(exePath)
     return new Promise(resolve => {
-        execFile(exePath, args, { timeout: 15_000, windowsHide: true, env }, (err, stdout, stderr) => {
+        execFile(exePath, args, { timeout: 15_000, windowsHide: true, shell: isWinCmd, env }, (err, stdout, stderr) => {
             resolve(err ? null : /(\d+\.\d+(?:\.\d+)?)/.exec(`${stdout}${stderr}`)?.[1] ?? null)
         })
     })

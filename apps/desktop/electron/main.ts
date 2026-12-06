@@ -2,13 +2,15 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 const APP_START_TIME = Date.now()
-import { app, BrowserWindow, ipcMain, dialog } from 'electron'
+import { app, BrowserWindow, ipcMain, dialog, Menu } from 'electron'
 // SECURITY FIX: Enable sandbox mode for all platforms
 // This must be called before app.whenReady() for full effect
 app.enableSandbox()
 import type { BrowserWindow as BrowserWindowType } from 'electron'
 import path from 'node:path'
+import { parseRoomInvite } from '../shared/roomInvite'
 import fs from 'node:fs'
+import os from 'node:os'
 
 // Import services
 import { RuntimeManager } from './services/runtime-manager'
@@ -55,57 +57,7 @@ let rendererDeepLinkReady = false
 // SECURITY: Deep link validation to prevent URL-based attacks
 // Only allow safe paths that match expected patterns
 function validateDeepLink(link: string): string | null {
-    try {
-        // Reject raw path traversal sequences before WHATWG URL normalization collapses `/../`
-        const rawBeforeQueryOrHash = link.split(/[?#]/)[0]
-        if (rawBeforeQueryOrHash.includes('..')) {
-            console.warn('[Main] Invalid deep link path traversal:', link)
-            return null
-        }
-
-        const url = new URL(link)
-
-        // Must be kalynt:// protocol
-        if (url.protocol !== 'kalynt:') {
-            console.warn('[Main] Invalid deep link protocol:', url.protocol)
-            return null
-        }
-
-        // Reject embedded credentials or unexpected ports
-        if (url.username || url.password || url.port) {
-            console.warn('[Main] Invalid deep link authority components:', link)
-            return null
-        }
-
-        // Only allow supported actions (currently join/<roomId>)
-        if (url.hostname !== 'join') {
-            console.warn('[Main] Invalid deep link host:', url.hostname)
-            return null
-        }
-
-        // Validate pathname: only allow alphanumeric, hyphens, underscores across path segments and require a room id
-        const segmentPattern = /^[a-zA-Z0-9_-]{1,64}$/
-        const segments = url.pathname.split('/').filter(Boolean)
-        if (!url.pathname.startsWith('/') || segments.length === 0 || !segments.every(seg => segmentPattern.test(seg)) || url.pathname.includes('..')) {
-            console.warn('[Main] Invalid deep link path:', url.pathname)
-            return null
-        }
-
-        // Validate query and fragment params: block dangerous patterns
-        const dangerousPatterns = ['javascript:', 'data:', 'file:', '<script', 'onerror']
-        const inspect = `${url.search}${url.hash}`.toLowerCase()
-        for (const pattern of dangerousPatterns) {
-            if (inspect.includes(pattern)) {
-                console.warn('[Main] Dangerous pattern in deep link params:', pattern)
-                return null
-            }
-        }
-
-        return link
-    } catch (e) {
-        console.warn('[Main] Failed to parse deep link:', e)
-        return null
-    }
+    return parseRoomInvite(link) ? link : null
 }
 
 function deliverOrQueueDeepLink(rawUrl: string): boolean {
@@ -136,21 +88,78 @@ function extractDeepLinkFromArgv(argv: string[]): string | undefined {
 // Performance Optimization: Increase heap size and allow V8 to optimize for speed.
 app.commandLine.appendSwitch('js-flags', '--expose_gc --max-old-space-size=4096')
 
-// GPU Optimization: Enable GPU compositing for smooth animations.
-// app.commandLine.appendSwitch('disable-gpu-compositing')       // Reduces GPU process memory ~50MB
-if (!process.argv.includes('--disable-gpu')) {
-    app.commandLine.appendSwitch('disable-software-rasterizer')   // Prevent fallback software renderer
-}
-// app.commandLine.appendSwitch('in-process-gpu')                // Merge GPU into main process (~80MB saved)
+// GPU Optimization: Enable GPU compositing for smooth animations while keeping
+// SwiftShader software fallback available for VMs, RDP, and headless environments.
 app.commandLine.appendSwitch('disable-background-networking') // No idle network threads
 app.commandLine.appendSwitch('disable-breakpad')              // No crash reporter memory overhead
 app.commandLine.appendSwitch('disable-component-update')      // No background component updates
 app.commandLine.appendSwitch('disable-domain-reliability')    // No domain reliability monitoring
-app.commandLine.appendSwitch('disable-features', 'TranslateUI,BlinkGenPropertyTrees,AudioServiceOutOfProcess')
+app.commandLine.appendSwitch('disable-features', 'TranslateUI,AudioServiceOutOfProcess')
 app.commandLine.appendSwitch('enable-features', 'CalculateNativeWinOcclusion') // Trim RS when occluded
 app.commandLine.appendSwitch('force-color-profile', 'srgb')   // Simpler color management
 // app.commandLine.appendSwitch('renderer-process-limit', '1')   // Only one renderer process
 app.commandLine.appendSwitch('disable-renderer-backgrounding')// Stop renderer from going to background priority
+
+/**
+ * On macOS, GUI launches from Finder, Dock, or Spotlight inherit a minimal
+ * PATH (/usr/bin:/bin:/usr/sbin:/sbin). Hydrate process.env.PATH once at
+ * startup so Homebrew, Cargo, Go, and Node/Python/Ruby version managers work
+ * across Git hooks, LSPs, extensions, terminals, and runtimes out of the box.
+ */
+function hydrateMacGuiPath(): void {
+    if (process.platform !== 'darwin') return
+    const home = process.env.HOME || os.homedir()
+    const candidates: string[] = [
+        '/opt/homebrew/bin',
+        '/opt/homebrew/sbin',
+        '/usr/local/bin',
+        '/usr/local/sbin',
+        path.join(home, '.local', 'bin'),
+        path.join(home, '.cargo', 'bin'),
+        path.join(home, 'go', 'bin'),
+        path.join(home, '.volta', 'bin'),
+        path.join(home, '.mise', 'shims'),
+        path.join(home, '.asdf', 'shims'),
+        path.join(home, '.pyenv', 'shims'),
+        path.join(home, '.rbenv', 'shims'),
+        path.join(home, '.fnm', 'current', 'bin'),
+        path.join(home, '.bun', 'bin'),
+        path.join(home, '.deno', 'bin')
+    ]
+    const nvmRoot = path.join(home, '.nvm', 'versions', 'node')
+    try {
+        if (fs.existsSync(nvmRoot)) {
+            const versions = fs.readdirSync(nvmRoot)
+                .filter(v => /^v?\d+/.test(v))
+                .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+            if (versions[0]) {
+                candidates.push(path.join(nvmRoot, versions[0], 'bin'))
+            }
+        }
+    } catch { /* ignore unreadable nvm dir */ }
+
+    const existing = (process.env.PATH || '').split(':').filter(Boolean)
+    const seen = new Set<string>()
+    const merged: string[] = []
+    for (const dir of candidates) {
+        if (!dir || seen.has(dir)) continue
+        try {
+            if (fs.existsSync(dir)) {
+                seen.add(dir)
+                merged.push(dir)
+            }
+        } catch { /* ignore */ }
+    }
+    for (const dir of existing) {
+        if (!seen.has(dir)) {
+            seen.add(dir)
+            merged.push(dir)
+        }
+    }
+    if (merged.length > 0) {
+        process.env.PATH = merged.join(':')
+    }
+}
 
 // Directory constants (initialized after app is ready)
 let MODELS_DIR: string
@@ -251,13 +260,13 @@ function registerAllHandlers() {
     registerEditorStateHandlers(ipcMain, () => app.getPath('userData'))
 
     // Secure storage for API keys
-    registerSafeStorageHandlers(ipcMain, () => app.getPath('userData'))
+    registerSafeStorageHandlers(ipcMain, () => app.getPath('userData'), () => mainWindow)
 
     // Nuke Button (Emergency Process Cleanup)
     registerNukeHandlers()
 
     // Dependency management (npm, pip, cargo, etc.)
-    registerDependencyHandlers(() => mainWindow)
+    registerDependencyHandlers(() => mainWindow, () => currentWorkspacePath)
 
     // Build/Task system
     setupBuildHandlers(ipcMain, () => mainWindow, () => currentWorkspacePath)
@@ -305,6 +314,10 @@ function registerAllHandlers() {
 
     ipcMain.handle('is-window-maximized', () => {
         return !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()
+    })
+
+    ipcMain.handle('is-window-fullscreen', () => {
+        return !!mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen()
     })
 }
 
@@ -383,6 +396,7 @@ if (!gotTheLock) {
 
     app.whenReady().then(() => {
         console.log('[Main] App ready, initializing...');
+        hydrateMacGuiPath()
         // Initialize directory paths
         MODELS_DIR = path.join(app.getPath('userData'), 'models')
         RUNTIMES_DIR = path.join(app.getPath('userData'), 'runtimes')
@@ -398,6 +412,57 @@ if (!gotTheLock) {
         ensureExtensionsDir()
 
         console.log('[Main] Registering handlers...');
+        // Install an explicit cross-platform application menu so Electron's default
+        // accelerators (Cmd/Ctrl+W closing the window, Cmd/Ctrl+R reloading) and
+        // default Linux GTK menu bar never hijack IDE shortcuts or chrome.
+        if (process.platform === 'darwin') {
+            Menu.setApplicationMenu(Menu.buildFromTemplate([
+                {
+                    label: app.name,
+                    submenu: [
+                        { role: 'about' },
+                        { type: 'separator' },
+                        { role: 'services' },
+                        { type: 'separator' },
+                        { role: 'hide' },
+                        { role: 'hideOthers' },
+                        { role: 'unhide' },
+                        { type: 'separator' },
+                        { role: 'quit' }
+                    ]
+                },
+                {
+                    label: 'Edit',
+                    submenu: [
+                        { role: 'undo' },
+                        { role: 'redo' },
+                        { type: 'separator' },
+                        { role: 'cut' },
+                        { role: 'copy' },
+                        { role: 'paste' },
+                        { role: 'selectAll' }
+                    ]
+                },
+                {
+                    label: 'View',
+                    submenu: [
+                        { role: 'togglefullscreen' }
+                    ]
+                },
+                {
+                    label: 'Window',
+                    submenu: [
+                        { role: 'minimize' },
+                        { role: 'zoom' },
+                        { type: 'separator' },
+                        { role: 'front' }
+                    ]
+                }
+            ]))
+        } else {
+            Menu.setApplicationMenu(null)
+        }
+
         // Register handlers BEFORE creating window to ensure they are available
         registerAllHandlers()
 
@@ -437,6 +502,8 @@ app.on('open-url', (event, url) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) mainWindow.restore()
         mainWindow.focus()
+    } else if (app.isReady()) {
+        attachMainWindow(createAppWindow())
     }
     deliverOrQueueDeepLink(url)
 })
@@ -476,5 +543,9 @@ app.on('window-all-closed', () => {
 app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {
         attachMainWindow(createAppWindow())
+    } else if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore()
+        mainWindow.show()
+        mainWindow.focus()
     }
 })

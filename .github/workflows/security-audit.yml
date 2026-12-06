@@ -1,0 +1,129 @@
+name: Security & Supply-Chain Audit
+
+on:
+  pull_request:
+    branches: [ "main" ]
+  push:
+    branches: [ "main" ]
+  schedule:
+    # Weekly Tuesday 04:00 UTC check for newly disclosed CVEs in npm & Rust dependencies.
+    - cron: '0 4 * * 2'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-integrity-guard:
+    name: Binary Blob, Trojan-Source & Workflow Hygiene Guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Verify workflow hardening invariants
+        run: |
+          set -euo pipefail
+          # Reject dangerous PR-with-secrets triggers in any workflow file.
+          if grep -rnE '^\s*(pull_request_target|workflow_run)\s*:' .github/workflows/; then
+            echo "::error::Disallowed trigger (pull_request_target/workflow_run) detected in .github/workflows/"
+            exit 1
+          fi
+          # Ensure every actions/checkout step sets persist-credentials: false.
+          node -e '
+            const fs = require("node:fs");
+            const path = require("node:path");
+            const dir = ".github/workflows";
+            let bad = false;
+            for (const f of fs.readdirSync(dir).filter(x => x.endsWith(".yml") || x.endsWith(".yaml"))) {
+              const lines = fs.readFileSync(path.join(dir, f), "utf8").split(/\r?\n/);
+              for (let i = 0; i < lines.length; i++) {
+                if (/uses:\s*actions\/checkout@/.test(lines[i])) {
+                  const windowText = lines.slice(i, i + 8).join("\n");
+                  if (!/persist-credentials:\s*false/.test(windowText)) {
+                    console.error(`Missing persist-credentials: false on actions/checkout in ${f}:${i + 1}`);
+                    bad = true;
+                  }
+                }
+              }
+            }
+            if (bad) process.exit(1);
+          '
+
+      - name: Check for Trojan-Source hidden bidi Unicode characters
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const { execFileSync } = require("node:child_process");
+            const BIDI_RE = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/;
+            const files = execFileSync("git", ["ls-files"], { encoding: "utf8" }).split("\n").filter(Boolean);
+            let bad = false;
+            for (const file of files) {
+              if (/\.(png|ico|jpg|jpeg|webp|woff2?|wasm|icns|pdf|svg)$/i.test(file)) continue;
+              let text;
+              try { text = fs.readFileSync(file, "utf8"); } catch { continue; }
+              if (BIDI_RE.test(text)) {
+                console.error(`Trojan-Source bidirectional Unicode control character found in ${file}`);
+                bad = true;
+              }
+            }
+            if (bad) process.exit(1);
+          '
+
+      - name: Block unexpected binary/archive blobs in Pull Requests (XZ defense)
+        if: github.event_name == 'pull_request'
+        run: |
+          set -euo pipefail
+          BASE="${{ github.event.pull_request.base.sha }}"
+          HEAD="${{ github.event.pull_request.head.sha }}"
+          DISALLOWED='\.(exe|dll|so|dylib|node|zip|tar|tgz|gz|xz|bz2|zst|7z|rar|vsix|dmg|deb|AppImage|wasm|bin|class|jar|pyc)$'
+          BAD=$(git diff --name-only --diff-filter=AM "$BASE" "$HEAD" | grep -iE "$DISALLOWED" || true)
+          if [ -n "$BAD" ]; then
+            echo "::error::Pull request adds or modifies binary/archive files (manual maintainer review required):"
+            echo "$BAD"
+            exit 1
+          fi
+
+  npm-supply-chain-audit:
+    name: npm Runtime Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+
+      - name: Audit production npm dependencies (no lifecycle scripts)
+        run: npm audit --omit=dev --audit-level=high
+
+  rust-supply-chain-audit:
+    name: Rust Crate Advisory & Source Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install cargo-audit and cargo-deny
+        run: |
+          cargo install --locked cargo-audit cargo-deny
+
+      - name: Run cargo audit (RustSec)
+        working-directory: packages/native-core
+        run: cargo audit
+
+      - name: Run cargo deny (advisories, bans, sources)
+        working-directory: packages/native-core
+        run: cargo deny check advisories bans sources

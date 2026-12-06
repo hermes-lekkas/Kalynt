@@ -33,8 +33,12 @@ export function WorkspaceSwitcher() {
         close()
         const name = await promptText({ title: 'New workspace', label: 'Workspace name', placeholder: 'e.g. Payments API', confirmLabel: 'Create workspace' })
         if (!name) return
-        setCurrentSpace(createSpace(name))
-        addNotification(`Created ${name}`, 'success')
+        try {
+            setCurrentSpace(await createSpace(name))
+            addNotification(`Created ${name}`, 'success')
+        } catch (error) {
+            addNotification(error instanceof Error ? error.message : 'Workspace creation failed.', 'error')
+        }
     }
 
     return (

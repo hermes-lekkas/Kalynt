@@ -19,8 +19,8 @@ function enter(space: Space) {
 }
 
 /** Creates a workspace, optionally bound to a folder, and opens it. */
-export function createWorkspace(name: string, folder: string | null): Space {
-    const space = useAppStore.getState().createSpace(name.trim())
+export async function createWorkspace(name: string, folder: string | null, passphrase?: string): Promise<Space> {
+    const space = await useAppStore.getState().createSpace(name.trim(), undefined, undefined, { passphrase })
     if (folder) useWorkspaceFolderStore.getState().setFolder(space.id, folder)
     enter(space)
     notify(`Created ${space.name}`, 'success')
@@ -63,7 +63,11 @@ export async function openFolderAsWorkspace(): Promise<void> {
         enter(existing)
         return
     }
-    createWorkspace(folderName(folder) || 'Untitled', folder)
+    try {
+        await createWorkspace(folderName(folder) || 'Untitled', folder)
+    } catch (error) {
+        notify(error instanceof Error ? error.message : 'Workspace creation failed.', 'error')
+    }
 }
 
 /** Clones a repository into Kalynt's workspaces directory and opens it. */
@@ -79,7 +83,7 @@ export async function cloneIntoWorkspace(url: string, name: string): Promise<{ o
         if (!result?.success) return { ok: false, error: result?.error || 'The clone did not finish.' }
         const clonedPath = (typeof result.path === 'string' && result.path) ? result.path : targetPath
         await api.fs?.setWorkspace?.(clonedPath)
-        createWorkspace(name, clonedPath)
+        await createWorkspace(name, clonedPath)
         return { ok: true }
     } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : String(error) }

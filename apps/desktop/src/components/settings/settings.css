@@ -15,7 +15,8 @@
     flex-direction: column;
     gap: var(--sp-4);
     padding: var(--sp-5) var(--sp-4);
-    border-right: 1px solid var(--line);
+    background: var(--glass-sidebar);
+    border-right: 1px solid var(--glass-border);
     overflow-y: auto;
 }
 
@@ -241,14 +242,17 @@
     min-width: 0;
     gap: var(--sp-4);
     padding: var(--sp-3);
-    border: 1px solid var(--line-strong);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border-strong);
     border-radius: var(--r-3);
+    box-shadow: var(--rim-subtle);
     color: var(--text-2);
-    transition: border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
+    transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), color var(--dur-1) var(--ease), transform var(--dur-1) var(--ease);
 }
 
 .theme-choice__card:hover {
-    border-color: var(--text-4);
+    background: var(--glass-card-hover);
+    border-color: var(--line-strong);
     color: var(--text);
 }
 
@@ -533,3 +537,114 @@
 .server-setup { display: flex; flex-direction: column; gap: var(--sp-5); }
 .server-setup__success { color: var(--success); font-size: var(--fs-sm); line-height: var(--lh-prose); }
 .model-memory-note { color: var(--text-2); font-size: var(--fs-sm); line-height: var(--lh-prose); padding-bottom: var(--sp-4); }
+
+/* Post-Quantum Security & About v3 glass cards */
+.sec-card {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding: var(--sp-5);
+    border-radius: var(--r-3);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--shadow-card), var(--rim-subtle);
+}
+
+.sec-card__field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+}
+
+.sec-card__label {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--text-3);
+}
+
+.sec-card__actions {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+}
+
+.sec-specs {
+    margin: 0;
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+    gap: var(--sp-4);
+}
+
+.sec-specs dt {
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+}
+
+.sec-specs dd {
+    margin: 2px 0 0;
+    font-size: var(--fs-sm);
+    color: var(--text);
+}
+
+.sec-fp {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4);
+    border-radius: var(--r-2);
+    background: var(--bg);
+    border: 1px solid var(--glass-border);
+}
+
+.sec-fp__code {
+    flex: 1;
+    min-width: 0;
+    font-size: var(--fs-xs);
+    line-height: 1.55;
+    color: var(--text-2);
+    overflow-wrap: anywhere;
+    user-select: all;
+}
+
+.about-hero {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-5);
+    padding: var(--sp-6);
+    border-radius: var(--r-3);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border-strong);
+    box-shadow: var(--shadow-card), var(--rim-light);
+}
+
+.about-hero__logo {
+    border-radius: var(--r-2);
+    box-shadow: var(--shadow-card);
+}
+
+.about-hero__meta {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+}
+
+.about-hero__title-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+}
+
+.about-hero__title-row h3 {
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-semibold);
+}
+
+.about-hero__sub {
+    color: var(--text-3);
+    font-size: var(--fs-sm);
+    line-height: var(--lh-base);
+}

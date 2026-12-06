@@ -15,6 +15,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { useAppStore } from '../../../stores/appStore'
 import { terminalPalette, TERMINAL_FONT } from './xtermThemes'
 import { createFileLinkProvider } from './fileLinkProvider'
+import { recordTerminalSnapshot } from '../../../services/agent/projectRules'
 import '@xterm/xterm/css/xterm.css'
 
 export interface TerminalTab {
@@ -124,6 +125,7 @@ export function useTerminals(folder: string | null, visible: boolean, keys: Term
 
         // Store individual unsubscribe functions; NEVER call global removeListeners().
         const offData = api()?.onData?.((data: { id: string; data: string }) => {
+            recordTerminalSnapshot(data.id, data.data)
             instances.current.get(data.id)?.xterm.write(data.data)
         }) as unknown
         const offExit = api()?.onExit?.((data: { id: string; exitCode: number }) => {
@@ -223,9 +225,9 @@ export function useTerminals(folder: string | null, visible: boolean, keys: Term
                 navigator.clipboard.writeText(xterm.getSelection()).catch(() => undefined)
                 return false
             }
-            if (mod && e.shiftKey && e.code === 'KeyV') {
+            if ((mod && e.shiftKey && e.code === 'KeyV') || (e.metaKey && !e.ctrlKey && !e.shiftKey && e.code === 'KeyV')) {
                 navigator.clipboard.readText()
-                    .then(text => { if (text) api()?.write({ id: tab.id, data: text }) })
+                    .then(text => { if (text) xterm.paste(text) })
                     .catch(() => undefined)
                 return false
             }

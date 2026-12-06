@@ -10,6 +10,30 @@ import { EventEmitter } from 'node:events'
 import net from 'node:net'
 import path from 'node:path'
 import type { DebugAdapterConfig } from './languageConfigs'
+import { cmdCommandLine } from '../handlers/code-exec/cmd-escape'
+
+function wrapCmd(command: string, args: string[]): { command: string; args: string[]; windowsVerbatimArguments?: boolean } {
+    if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command)) {
+        const line = cmdCommandLine(path.normalize(command), args)
+        return { command: 'cmd.exe', args: ['/d', '/s', '/c', `"${line}"`], windowsVerbatimArguments: true }
+    }
+    return { command, args }
+}
+
+function mergeEnv(extra?: Record<string, string>): NodeJS.ProcessEnv {
+    const raw: NodeJS.ProcessEnv = { ...process.env, ...extra }
+    const out: NodeJS.ProcessEnv = {}
+    let pathVal = ''
+    for (const [k, v] of Object.entries(raw)) {
+        if (k.toLowerCase() === 'path') {
+            if (typeof v === 'string' && v) pathVal = v
+            continue
+        }
+        out[k] = v
+    }
+    if (pathVal) out.PATH = pathVal
+    return out
+}
 
 const HEADER_DELIMITER = Buffer.from('\r\n\r\n', 'ascii')
 
@@ -87,9 +111,12 @@ export class DebugAdapterGateway {
                     .replace(/\$\{program\}/g, options.program)
             })
 
-            const debugProcess = spawn(config.command, processedArgs, {
+            const wrapped = wrapCmd(config.command, processedArgs)
+            const debugProcess = spawn(wrapped.command, wrapped.args, {
                 cwd: options.cwd || process.cwd(),
-                env: { ...process.env, ...config.env },
+                env: mergeEnv(config.env),
+                windowsHide: true,
+                windowsVerbatimArguments: wrapped.windowsVerbatimArguments,
                 stdio: config.transport === 'stdio' ? ['pipe', 'pipe', 'pipe'] : 'pipe'
             })
 

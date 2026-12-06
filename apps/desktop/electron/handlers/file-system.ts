@@ -32,10 +32,28 @@ function isSameOrInside(parent: string, candidate: string): boolean {
 }
 
 function tryRealpath(target: string): string {
+    const resolved = path.resolve(target)
+    const realFn = fs.realpathSync.native ?? fs.realpathSync
     try {
-        return fs.realpathSync(target)
+        // Use realpathSync.native so case-insensitive filesystems (NTFS, APFS)
+        // return true on-disk casing (enabling case-only renames like foo.ts -> Foo.ts).
+        return realFn(resolved)
     } catch {
-        return path.resolve(target)
+        // For non-existent targets (e.g. a new backup destination), resolve the
+        // nearest existing ancestor so macOS /var -> /private/var symlinks match.
+        const tail: string[] = []
+        let cur = resolved
+        while (true) {
+            const parent = path.dirname(cur)
+            if (parent === cur) return resolved
+            tail.unshift(path.basename(cur))
+            cur = parent
+            try {
+                return path.join(realFn(cur), ...tail)
+            } catch {
+                // Keep walking up.
+            }
+        }
     }
 }
 
@@ -163,7 +181,9 @@ const WATCH_IGNORED = /(^|[\\/])(\.[^\\/]*|node_modules|__pycache__)([\\/]|$)/
 
 function isIgnoredWatchPath(root: string | undefined, candidate: string): boolean {
     if (root) {
-        const relative = path.relative(root, candidate)
+        // Canonicalize both paths so macOS /var/folders -> /private/var/folders symlinks
+        // still match WATCH_IGNORED for .git/ and node_modules/ events.
+        const relative = path.relative(tryRealpath(root), tryRealpath(candidate))
         return relative !== '' && !relative.startsWith('..') && WATCH_IGNORED.test(relative)
     }
     return WATCH_IGNORED.test(candidate)
@@ -195,10 +215,17 @@ export async function disposeAllWatchers(): Promise<void> {
 nativeHelperService.on('file-changed', (params: { path: string, flags: number, watcherId?: string }) => {
     const mainWindow = nativeHelperService.getMainWindow()
     if (!mainWindow || mainWindow.isDestroyed() || !params?.path) return
-    // kFSEventStreamEventFlagItemCreated = 0x100, ItemRemoved = 0x200
+    // kFSEventStreamEventFlagItemCreated = 0x100, ItemRemoved = 0x200.
+    // Atomic saves coalesce Created + Removed flags on the same path; check disk
+    // existence before reporting an unlink so open files aren't falsely closed.
     let event: 'add' | 'unlink' | 'change' = 'change'
-    if (params.flags & 0x00000100) event = 'add'
-    if (params.flags & 0x00000200) event = 'unlink'
+    const hasCreated = Boolean(params.flags & 0x00000100)
+    const hasRemoved = Boolean(params.flags & 0x00000200)
+    if (hasRemoved && !fs.existsSync(params.path)) {
+        event = 'unlink'
+    } else if (hasCreated && !hasRemoved) {
+        event = 'add'
+    }
     const targets = params.watcherId ? (nativeWatchers.has(params.watcherId) ? [params.watcherId] : []) : [...nativeWatchers]
     for (const id of targets) {
         const root = nativeWatcherRoots.get(id)

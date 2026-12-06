@@ -79,18 +79,18 @@ export function TeamChat({ team, files, folder, onOpenFolder }: TeamChatProps) {
             case 'authenticated':
                 return <span className="team-chat__lock"><Lock size={12} aria-hidden /> End-to-end encrypted</span>
             case 'key-configured':
-                return <span className="team-chat__lock is-off"><KeyRound size={12} aria-hidden /> Room key set · Waiting for peers</span>
+                return <span className="team-chat__lock is-off"><KeyRound size={12} aria-hidden /> Waiting for room admission</span>
             case 'auth-failed':
-                return <span className="team-chat__lock" style={{ color: 'var(--danger)' }}><AlertTriangle size={12} aria-hidden /> Incorrect room password</span>
+                return <span className="team-chat__lock" style={{ color: 'var(--danger)' }}><AlertTriangle size={12} aria-hidden /> Room authentication failed</span>
             case 'password-required':
                 return <span className="team-chat__lock" style={{ color: 'var(--warning)' }}><Lock size={12} aria-hidden /> Room password required</span>
             case 'protocol-mismatch':
-                return <span className="team-chat__lock" style={{ color: 'var(--warning)' }}><AlertTriangle size={12} aria-hidden /> Incompatible Kalynt version</span>
+                return <span className="team-chat__lock" style={{ color: 'var(--warning)' }}><AlertTriangle size={12} aria-hidden /> Collaboration unavailable</span>
             case 'unencrypted':
             default:
                 return team.encrypted
-                    ? <span className="team-chat__lock is-off"><KeyRound size={12} aria-hidden /> Room key set · Waiting for peers</span>
-                    : <span className="team-chat__lock is-off"><ShieldOff size={12} aria-hidden /> Not encrypted. Set a room password in Settings.</span>
+                    ? <span className="team-chat__lock is-off"><KeyRound size={12} aria-hidden /> Waiting for room admission</span>
+                    : <span className="team-chat__lock is-off"><ShieldOff size={12} aria-hidden /> Local workspace</span>
         }
     }
 
@@ -125,7 +125,7 @@ export function TeamChat({ team, files, folder, onOpenFolder }: TeamChatProps) {
                 >
                     <AlertTriangle size={14} style={{ color: 'var(--warning)', flexShrink: 0, marginTop: '1px' }} aria-hidden />
                     <span>
-                        {team.authInfo.reason || 'A peer in this workspace is using an older Kalynt 2.0 encryption protocol. All room members must upgrade to Kalynt 2.1 to exchange encrypted messages.'}
+                        {team.authInfo.reason || 'This workspace uses an earlier protocol. Create a fresh room and re-invite its members.'}
                     </span>
                 </div>
             )}

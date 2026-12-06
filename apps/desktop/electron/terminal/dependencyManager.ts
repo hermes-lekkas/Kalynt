@@ -8,7 +8,7 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import crypto from 'node:crypto'
 import { sendToWindow } from '../utils/window'
-import { findBinary, killProcessTree, wrapWindowsCommand } from '../handlers/code-exec/binaries'
+import { findBinary, killProcessTree, setEnvPath, wrapWindowsCommand } from '../handlers/code-exec/binaries'
 import { managedEnv } from '../services/runtimes/manifest'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
@@ -450,11 +450,10 @@ export class DependencyManager extends EventEmitter {
                         shell: false,
                         windowsHide: true,
                         windowsVerbatimArguments: wrapped.windowsVerbatimArguments,
-                        env: {
+                        env: setEnvPath({
                             ...process.env,
-                            ...managedEnv(),
-                            PATH: getEnhancedPATH()
-                        }
+                            ...managedEnv()
+                        }, getEnhancedPATH())
                     })
 
                     this.runningProcesses.set(operationId, proc)

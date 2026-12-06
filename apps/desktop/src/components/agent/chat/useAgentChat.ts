@@ -99,6 +99,9 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
     const [outputs, scheduleOutput, resetOutputs] = useFrameState<Record<string, string>>({})
     const [approval, setApproval] = useState<{ request: ApprovalRequest; decide: (d: ApprovalDecision) => void } | null>(null)
     const [mode, setModeState] = useState<AgentMode>(loadMode)
+    const [planFirst, setPlanFirst] = useState(false)
+    const planFirstRef = useRef(planFirst)
+    planFirstRef.current = planFirst
     const abortRef = useRef<AbortController | null>(null)
     const approvalRef = useRef<{ request: ApprovalRequest; decide: (d: ApprovalDecision) => void } | null>(null)
     approvalRef.current = approval
@@ -239,7 +242,7 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
             const state = useAgentSessionStore.getState()
             let target = state.current && state.current.spaceId === spaceId ? state.current : state.create(spaceId)
             if (!target.system) target.system = buildSystemPrompt(await promptEnvironment(folder))
-            const message = await composeMessage(text.trim(), folder, spaceId)
+            const message = await composeMessage(text.trim(), folder, spaceId, { planFirst: planFirstRef.current })
             // Bail out cleanly if user switched spaces while async setup was running.
             if (useAgentSessionStore.getState().current?.spaceId && useAgentSessionStore.getState().current?.spaceId !== startSpaceId) {
                 busyRef.current = false
@@ -312,12 +315,13 @@ export function useAgentChat(spaceId: string, folder: string | null, model: Mode
     return {
         sessions, session, revision: store.revision,
         messages: session?.items ?? [],
-        running, live, outputs, approval, mode,
+        running, live, outputs, approval, mode, planFirst,
         send,
         stop,
         continueRun: () => send('Continue.'),
         undoRun,
         setMode,
+        setPlanFirst,
         newChat: () => { if (!running) useAgentSessionStore.getState().create(spaceId) },
         selectSession: (id: string) => { if (!running) void useAgentSessionStore.getState().open(id) },
         deleteSession: (id: string) => {

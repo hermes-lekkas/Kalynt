@@ -13,7 +13,7 @@ import { simpleGit, type SimpleGit } from 'simple-git'
 import { readSecret } from './safeStorage'
 import { validatePath } from '../utils/pathValidator'
 
-const GUARDED_GIT_ENV_PATTERN = /^(GIT_|SSH_ASKPASS|PAGER|EDITOR|VISUAL|LD_PRELOAD|DYLD_)/i
+const GUARDED_GIT_ENV_PATTERN = /^(GIT_|SSH_ASKPASS|PAGER|EDITOR|VISUAL|LD_PRELOAD|DYLD_|PREFIX$)/i
 function isGuardedEnvKey(key: string): boolean {
     return GUARDED_GIT_ENV_PATTERN.test(key)
 }
@@ -67,6 +67,7 @@ function runGitDiffBounded(repoPath: string, args: string[], maxBytes = MAX_DIFF
         const child = spawn('git', args, {
             cwd: repoPath,
             stdio: ['ignore', 'pipe', 'pipe'],
+            windowsHide: true,
             env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
         })
         const chunks: Buffer[] = []
@@ -295,10 +296,10 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
 
     // Pass GitHub token via Git's env-based config instead of CLI -c args so it
     // never appears in process listings (`ps` / `/proc/<pid>/cmdline`).
-    const authenticatedGit = (baseDir = process.cwd()): SimpleGit => {
+    const authenticatedGit = async (baseDir = process.cwd()): Promise<SimpleGit> => {
         const inheritedEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !isGuardedEnvKey(key)))
         const auth: Record<string, string> = { GIT_TERMINAL_PROMPT: '0' }
-        const token = readSecret(getUserDataPath(), TOKEN_KEY)
+        const token = await readSecret(getUserDataPath(), TOKEN_KEY)
         if (token) {
             const basic = Buffer.from(`x-access-token:${token}`).toString('base64')
             auth.GIT_CONFIG_COUNT = '1'
@@ -312,8 +313,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
         }).env({ ...inheritedEnv, ...auth })
     }
 
-    const gitFor = (repoPath: string, withAuth = false): SimpleGit =>
-        withAuth ? authenticatedGit(repoPath) : simpleGit({ baseDir: repoPath })
+    const gitFor = (repoPath: string): SimpleGit => simpleGit({ baseDir: repoPath })
 
     /**
      * Resolves the owning Git repository root for a validated directory inside
@@ -458,11 +458,11 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
     })
 
     // A branch without an upstream is pushed to origin and linked to it.
-    withRepo('git:push', async repo => pushBranch(gitFor(repo, true)))
+    withRepo('git:push', async repo => pushBranch(await authenticatedGit(repo)))
 
     // Explicitly publish the current (or requested) branch to a remote with -u.
     withRepo('git:publish', async (repo, options: string | { repoPath: string; remote?: string; branch?: string }) => {
-        const git = gitFor(repo, true)
+        const git = await authenticatedGit(repo)
         const status = await git.status()
         const remotes = await git.getRemotes()
         const requestedRemote = typeof options === 'object' ? options.remote : undefined
@@ -479,7 +479,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
 
     // Merges explicitly, so newer git versions don't stop to ask how to reconcile.
     withRepo('git:pull', async repo => {
-        await gitFor(repo, true).pull(undefined, undefined, { '--no-rebase': null })
+        await (await authenticatedGit(repo)).pull(undefined, undefined, { '--no-rebase': null })
         return { success: true }
     })
 
@@ -532,7 +532,7 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
     })
 
     withRepo('git:fetch', async repo => {
-        await gitFor(repo, true).fetch()
+        await (await authenticatedGit(repo)).fetch()
         return { success: true }
     })
 
@@ -596,6 +596,65 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
         return await runGitDiffBounded(repo, args)
     })
 
+    withRepo('git:blameLine', async (repo, options: { file: string; line: number }) => {
+        const lineNum = Math.floor(Number(options?.line))
+        if (!options?.file || typeof options.file !== 'string' || options.file.includes('\0') || !Number.isFinite(lineNum) || lineNum < 1) {
+            return { success: false, error: 'Invalid blame parameters' }
+        }
+        let target: string
+        try {
+            target = validatePath(repo, options.file)
+        } catch {
+            return { success: false, error: 'File outside repository' }
+        }
+        const rel = normalizePosixPath(path.relative(repo, target))
+        if (!rel || rel.startsWith('..')) return { success: false, error: 'File outside repository' }
+
+        const res = await new Promise<{ ok: boolean; stdout: string }>((resolve) => {
+            const child = spawn('git', ['blame', '-L', `${lineNum},${lineNum}`, '--porcelain', '--', rel], {
+                cwd: repo,
+                stdio: ['ignore', 'pipe', 'ignore'],
+                windowsHide: true,
+                env: { ...process.env, GIT_TERMINAL_PROMPT: '0' }
+            })
+            let stdout = ''
+            let done = false
+            const finish = (ok: boolean) => {
+                if (done) return
+                done = true
+                clearTimeout(timer)
+                resolve({ ok, stdout })
+            }
+            const timer = setTimeout(() => {
+                try { child.kill('SIGKILL') } catch { /* ignore */ }
+                finish(false)
+            }, 3000)
+            timer.unref?.()
+            child.stdout.on('data', (chunk: Buffer) => {
+                if (stdout.length < 16_384) stdout += chunk.toString('utf8')
+            })
+            child.on('error', () => finish(false))
+            child.on('close', code => finish(code === 0))
+        })
+
+        if (!res.ok || !res.stdout) return { success: false }
+        const lines = res.stdout.split(/\r?\n/)
+        const hash = (lines[0] ?? '').split(' ')[0] ?? ''
+        if (!/^[0-9a-f]{7,40}$/i.test(hash)) return { success: false }
+        if (/^0+$/.test(hash)) {
+            return { success: true, uncommitted: true, hash: '', author: 'You', timestamp: Math.floor(Date.now() / 1000), summary: 'Uncommitted changes' }
+        }
+        let author = ''
+        let timestamp = 0
+        let summary = ''
+        for (const l of lines.slice(1)) {
+            if (l.startsWith('author ')) author = l.slice(7).trim()
+            else if (l.startsWith('author-time ')) timestamp = Number(l.slice(12).trim()) || 0
+            else if (l.startsWith('summary ')) summary = l.slice(8).trim()
+        }
+        return { success: true, uncommitted: false, hash: hash.slice(0, 7), author, timestamp, summary }
+    })
+
     ipcMain.handle('git:clone', async (_event, options: { url: string; targetPath: string }) => {
         try {
             const url = options?.url?.trim()
@@ -627,7 +686,14 @@ export function registerGitHandlers(ipcMain: Electron.IpcMain, getCurrentWorkspa
                 }
             }
             await fs.promises.mkdir(path.dirname(target), { recursive: true })
-            await authenticatedGit(workspacesRoot).raw(['clone', '--', url, target])
+            try {
+                await (await authenticatedGit(workspacesRoot)).raw(['clone', '--progress', '--', url, target])
+            } catch (cloneErr) {
+                if (!existingStat) {
+                    await fs.promises.rm(target, { recursive: true, force: true }).catch(() => undefined)
+                }
+                throw cloneErr
+            }
             return { success: true, path: target }
         } catch (error) {
             console.error('[Git] Clone failed:', errorText(error))

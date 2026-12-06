@@ -148,8 +148,10 @@ class CachedGPUDetector {
                     this.isNvidia = true
                 }
 
-                // Comprehensive detection via PowerShell (Works for AMD, Intel, and NVIDIA)
-                const psCmd = 'powershell -Command "Get-CimInstance Win32_VideoController | Select-Object Caption, AdapterRAM | ConvertTo-Json"'
+                // Comprehensive detection via PowerShell (Works for AMD, Intel, and NVIDIA).
+                // WMI Win32_VideoController.AdapterRAM is uint32 (capped at 4 GB), so prefer
+                // 64-bit HardwareInformation.qwMemorySize from the display class registry when present.
+                const psCmd = 'powershell -NoProfile -Command "$reg = Get-ItemProperty \'HKLM:\\SYSTEM\\ControlSet001\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0*\' -ErrorAction SilentlyContinue | Where-Object { $_.DriverDesc -and $_.\'HardwareInformation.qwMemorySize\' }; Get-CimInstance Win32_VideoController | ForEach-Object { $c = $_.Caption; $m = ($reg | Where-Object { $_.DriverDesc -eq $c } | Select-Object -First 1).\'HardwareInformation.qwMemorySize\'; [PSCustomObject]@{ Caption = $c; AdapterRAM = if ($m) { [uint64]$m } else { [uint64]$_.AdapterRAM } } } | ConvertTo-Json"'
                 const psOutput = await this.execCommand(psCmd)
                 if (psOutput) {
                     try {
@@ -186,8 +188,8 @@ class CachedGPUDetector {
                     }
                 }
             } else if (process.platform === 'darwin') {
-                // macOS GPU Detection
-                const output = await this.execCommand('system_profiler SPDisplaysDataType')
+                // macOS GPU Detection (use absolute path so Finder/Dock launches never miss it)
+                const output = await this.execCommand('/usr/sbin/system_profiler SPDisplaysDataType')
                 if (output) {
                     const chipMatch = output.match(/Chipset Model: (.*)/)
                     if (chipMatch && chipMatch[1]) {
@@ -363,7 +365,7 @@ class CachedGPUDetector {
 
     private static execCommand(cmd: string, timeoutMs = 2500): Promise<string> {
         return new Promise((resolve) => {
-            exec(cmd, { timeout: timeoutMs }, (error, stdout) => {
+            exec(cmd, { timeout: timeoutMs, windowsHide: true }, (error, stdout) => {
                 if (error) resolve('')
                 else resolve(stdout.trim())
             })
@@ -391,7 +393,15 @@ export async function detectHardwareInfo(): Promise<HardwareInfo> {
                 new Promise((_, reject) => setTimeout(() => reject(new Error('Timeout')), 2000))
             ])
 
-            if (nativeStats?.gpu?.SPDisplaysDataType?.[0]) {
+            if (nativeStats?.metal?.name) {
+                const metalMB = Number(nativeStats.metal.recommendedMaxWorkingSetSizeMB) || 0
+                gpuInfo = {
+                    ...gpuInfo,
+                    gpuName: String(nativeStats.metal.name),
+                    totalVRAM: metalMB > 0 ? metalMB : gpuInfo.totalVRAM,
+                    hasGPU: true
+                }
+            } else if (nativeStats?.gpu?.SPDisplaysDataType?.[0]) {
                 const nativeGpu = nativeStats.gpu.SPDisplaysDataType[0]
                 // spdisplays_vram reads like "8 GB" or "4096 MB".
                 const vramText = String(nativeGpu.spdisplays_vram || '')

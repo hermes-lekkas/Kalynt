@@ -2,8 +2,7 @@ import Foundation
 import Dispatch
 #if os(macOS)
 import CoreServices
-import CoreML
-import NaturalLanguage
+import Metal
 #endif
 
 // MARK: - JSON-RPC Types
@@ -43,10 +42,11 @@ struct AnyCodable: Codable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
-        if let x = try? container.decode(String.self) { value = x }
+        if container.decodeNil() { value = NSNull() }
+        else if let x = try? container.decode(Bool.self) { value = x }
         else if let x = try? container.decode(Int.self) { value = x }
         else if let x = try? container.decode(Double.self) { value = x }
-        else if let x = try? container.decode(Bool.self) { value = x }
+        else if let x = try? container.decode(String.self) { value = x }
         else if let x = try? container.decode([String: AnyCodable].self) { value = x.mapValues { $0.value } }
         else if let x = try? container.decode([AnyCodable].self) { value = x.map { $0.value } }
         else { throw DecodingError.typeMismatch(AnyCodable.self, DecodingError.Context(codingPath: decoder.codingPath, debugDescription: "Unsupported type")) }
@@ -54,10 +54,11 @@ struct AnyCodable: Codable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.singleValueContainer()
-        if let x = value as? String { try container.encode(x) }
+        if value is NSNull { try container.encodeNil() }
+        else if let x = value as? Bool { try container.encode(x) }
         else if let x = value as? Int { try container.encode(x) }
         else if let x = value as? Double { try container.encode(x) }
-        else if let x = value as? Bool { try container.encode(x) }
+        else if let x = value as? String { try container.encode(x) }
         else if let x = value as? [String: Any] { try container.encode(x.mapValues { AnyCodable($0) }) }
         else if let x = value as? [Any] { try container.encode(x.map { AnyCodable($0) }) }
     }
@@ -71,7 +72,7 @@ class FileWatcher {
     private let path: String
 
     init(path: String, callback: @escaping (String, UInt32) -> Void) {
-        self.path = path
+        self.path = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         self.callback = callback
     }
 
@@ -128,28 +129,28 @@ class FileWatcher {
 
 // MARK: - CoreML Inference Engine
 
+enum InferenceError: LocalizedError {
+    case unsupported(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsupported(let message): return message
+        }
+    }
+}
+
 class InferenceEngine {
-    private var model: Any? // Placeholder for MLModel
+    private var model: Any?
 
     func loadModel(path: String) throws -> Bool {
-        #if os(macOS)
-        let modelURL = URL(fileURLWithPath: path)
-        // In a real implementation, we'd use MLModel.compileModel(at:) then MLModel(contentsOf:)
-        // For now, we stub the logic
-        _ = modelURL
-        return true
-        #else
-        return false
-        #endif
+        _ = path
+        throw InferenceError.unsupported("CoreML inference is not supported in this build. Please use a GGUF model with the built-in llama.cpp engine.")
     }
 
-    func generate(prompt: String, maxTokens: Int) -> String {
-        #if os(macOS)
-        // Stub for CoreML inference logic
-        return "CoreML Response: \(prompt.reversed())"
-        #else
-        return "Not supported"
-        #endif
+    func generate(prompt: String, maxTokens: Int) throws -> String {
+        _ = prompt
+        _ = maxTokens
+        throw InferenceError.unsupported("CoreML inference is not supported in this build. Please use a GGUF model with the built-in llama.cpp engine.")
     }
 
     /// RAM: Release the CoreML model to free memory when idle
@@ -295,20 +296,31 @@ class KalyntHelper {
         var stats: [String: Any] = [:]
         #if os(macOS)
         autoreleasepool {
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
-            process.arguments = ["SPDisplaysDataType", "-json"]
-            let pipe = Pipe()
-            process.standardOutput = pipe
-            do {
-                try process.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                process.waitUntilExit()
-                if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-                    stats["gpu"] = json
+            // Prefer native Metal device query (<1 ms, exact Apple Silicon unified memory budget)
+            // instead of spawning /usr/sbin/system_profiler.
+            if let device = MTLCreateSystemDefaultDevice() {
+                let maxWorkingSetMB = Int(device.recommendedMaxWorkingSetSize / (1024 * 1024))
+                stats["metal"] = [
+                    "name": device.name,
+                    "recommendedMaxWorkingSetSizeMB": maxWorkingSetMB,
+                    "hasUnifiedMemory": device.hasUnifiedMemory
+                ]
+            } else {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/sbin/system_profiler")
+                process.arguments = ["SPDisplaysDataType", "-json"]
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                do {
+                    try process.run()
+                    let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                    process.waitUntilExit()
+                    if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+                        stats["gpu"] = json
+                    }
+                } catch {
+                    // Ignore unavailable system_profiler
                 }
-            } catch {
-                // Ignore unavailable system_profiler
             }
         }
         #endif
@@ -382,8 +394,16 @@ class KalyntHelper {
             sendError(id: id, message: "Missing parameters")
             return
         }
-        let result = inferenceEngine?.generate(prompt: prompt, maxTokens: maxTokens) ?? "Engine not loaded"
-        sendResult(id: id, result: ["text": result])
+        guard let engine = inferenceEngine else {
+            sendError(id: id, message: "Engine not loaded")
+            return
+        }
+        do {
+            let result = try engine.generate(prompt: prompt, maxTokens: maxTokens)
+            sendResult(id: id, result: ["text": result])
+        } catch {
+            sendError(id: id, message: error.localizedDescription)
+        }
     }
 
     /// RAM: Unload the LLM engine and release its memory

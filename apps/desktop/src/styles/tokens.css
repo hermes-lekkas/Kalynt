@@ -45,13 +45,26 @@
     --peer-6: #f4ad83;
     --peer-7: #cfa6ea;
 
-    --glass-bg: var(--raised);
-    --glass-surface: var(--surface);
-    --glass-blur: none;
-    --rim-light: inset 0 0 0 transparent;
-    --rim-subtle: var(--rim-light);
-    --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.32);
-    --shadow-dialog: 0 16px 42px rgba(0, 0, 0, 0.36);
+    --ambient-mesh:
+        radial-gradient(900px 540px at 14% -8%, rgba(197, 239, 139, 0.085), transparent 62%),
+        radial-gradient(760px 500px at 88% 12%, rgba(121, 217, 170, 0.055), transparent 60%),
+        radial-gradient(640px 480px at 52% 108%, rgba(159, 190, 238, 0.045), transparent 64%);
+
+    --glass-bg: rgba(34, 40, 32, 0.78);
+    --glass-surface: rgba(29, 34, 27, 0.84);
+    --glass-chrome: rgba(30, 35, 28, 0.76);
+    --glass-sidebar: rgba(31, 37, 29, 0.72);
+    --glass-card: rgba(42, 49, 39, 0.56);
+    --glass-card-hover: rgba(50, 59, 46, 0.74);
+    --glass-border: rgba(245, 245, 240, 0.09);
+    --glass-border-strong: rgba(245, 245, 240, 0.16);
+    --glass-blur: blur(22px) saturate(160%);
+    --glass-blur-sm: blur(14px) saturate(140%);
+    --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.11), inset 0 0 0 1px rgba(255, 255, 255, 0.04);
+    --rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --shadow-card: 0 4px 16px rgba(0, 0, 0, 0.22), 0 1px 2px rgba(0, 0, 0, 0.18);
+    --shadow-pop: 0 14px 36px rgba(0, 0, 0, 0.44), 0 2px 8px rgba(0, 0, 0, 0.26);
+    --shadow-dialog: 0 28px 72px rgba(0, 0, 0, 0.56), 0 6px 20px rgba(0, 0, 0, 0.34);
 }
 
 :root[data-theme='light'], [data-palette='light'] {
@@ -88,8 +101,26 @@
     --peer-6: #98451e;
     --peer-7: #774795;
 
-    --shadow-pop: 0 8px 24px rgba(32, 34, 31, 0.14);
-    --shadow-dialog: 0 16px 42px rgba(32, 34, 31, 0.18);
+    --ambient-mesh:
+        radial-gradient(960px 560px at 14% -8%, rgba(126, 158, 86, 0.12), transparent 62%),
+        radial-gradient(780px 520px at 88% 10%, rgba(112, 166, 146, 0.09), transparent 60%),
+        radial-gradient(720px 520px at 50% 108%, rgba(145, 164, 198, 0.07), transparent 66%);
+
+    --glass-bg: rgba(255, 255, 252, 0.78);
+    --glass-surface: rgba(249, 249, 244, 0.84);
+    --glass-chrome: rgba(246, 246, 240, 0.78);
+    --glass-sidebar: rgba(237, 239, 230, 0.74);
+    --glass-card: rgba(255, 255, 253, 0.68);
+    --glass-card-hover: rgba(255, 255, 255, 0.88);
+    --glass-border: rgba(32, 34, 31, 0.09);
+    --glass-border-strong: rgba(32, 34, 31, 0.16);
+    --glass-blur: blur(22px) saturate(165%);
+    --glass-blur-sm: blur(14px) saturate(145%);
+    --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.88), inset 0 0 0 1px rgba(255, 255, 255, 0.42);
+    --rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.75);
+    --shadow-card: 0 4px 18px rgba(32, 34, 31, 0.06), 0 1px 2px rgba(32, 34, 31, 0.05);
+    --shadow-pop: 0 14px 36px rgba(32, 34, 31, 0.14), 0 2px 8px rgba(32, 34, 31, 0.08);
+    --shadow-dialog: 0 28px 72px rgba(32, 34, 31, 0.22), 0 6px 20px rgba(32, 34, 31, 0.10);
 }
 
 :root[data-theme='black'], [data-palette='black'] {
@@ -104,6 +135,19 @@
     --text-3: #afb5ad;
     --text-4: #afb5ad;
     --on-primary: #181918;
+    --ambient-mesh:
+        radial-gradient(880px 520px at 14% -8%, rgba(197, 239, 139, 0.055), transparent 62%),
+        radial-gradient(720px 460px at 88% 12%, rgba(159, 190, 238, 0.045), transparent 60%);
+    --glass-bg: rgba(28, 30, 28, 0.80);
+    --glass-surface: rgba(22, 24, 22, 0.86);
+    --glass-chrome: rgba(23, 25, 23, 0.78);
+    --glass-sidebar: rgba(21, 23, 21, 0.74);
+    --glass-card: rgba(34, 37, 34, 0.60);
+    --glass-card-hover: rgba(42, 46, 42, 0.78);
+    --glass-border: rgba(255, 255, 255, 0.08);
+    --glass-border-strong: rgba(255, 255, 255, 0.15);
+    --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.09), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+    --rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 :root[data-theme='amoled'], [data-palette='amoled'] {
@@ -118,6 +162,19 @@
     --text-3: #afb5ad;
     --text-4: #afb5ad;
     --on-primary: #0c0d0c;
+    --ambient-mesh:
+        radial-gradient(840px 480px at 14% -8%, rgba(197, 239, 139, 0.045), transparent 60%),
+        radial-gradient(680px 420px at 88% 12%, rgba(121, 217, 170, 0.03), transparent 58%);
+    --glass-bg: rgba(18, 20, 18, 0.84);
+    --glass-surface: rgba(12, 14, 12, 0.88);
+    --glass-chrome: rgba(12, 13, 12, 0.82);
+    --glass-sidebar: rgba(8, 10, 8, 0.80);
+    --glass-card: rgba(22, 24, 22, 0.68);
+    --glass-card-hover: rgba(32, 35, 32, 0.84);
+    --glass-border: rgba(255, 255, 255, 0.09);
+    --glass-border-strong: rgba(255, 255, 255, 0.16);
+    --rim-light: inset 0 1px 0 rgba(255, 255, 255, 0.10), inset 0 0 0 1px rgba(255, 255, 255, 0.03);
+    --rim-subtle: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
 :root {

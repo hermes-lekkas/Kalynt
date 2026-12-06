@@ -295,6 +295,7 @@ export class McpManager {
     private configs = new Map<string, McpServerConfig>()
     private connections = new Map<string, ActiveConnection>()
     private disabledIds = new Set<string>()
+    private approvedWorkspaceConfigs = new Set<string>()
     private stateLoaded = false
     private userDataPath: string | null
     private workspaceResolver: () => string | null
@@ -340,6 +341,11 @@ export class McpManager {
                     if (typeof id === 'string') this.disabledIds.add(id)
                 }
             }
+            if (Array.isArray(parsed?.approvedWorkspace)) {
+                for (const key of parsed.approvedWorkspace) {
+                    if (typeof key === 'string') this.approvedWorkspaceConfigs.add(key)
+                }
+            }
         } catch { /* ignore corrupt state */ }
     }
 
@@ -349,9 +355,36 @@ export class McpManager {
         try {
             fs.mkdirSync(path.dirname(file), { recursive: true })
             const tmp = `${file}.${crypto.randomUUID()}.tmp`
-            fs.writeFileSync(tmp, JSON.stringify({ disabled: Array.from(this.disabledIds) }, null, 2), { mode: 0o600 })
+            fs.writeFileSync(tmp, JSON.stringify({
+                disabled: Array.from(this.disabledIds),
+                approvedWorkspace: Array.from(this.approvedWorkspaceConfigs)
+            }, null, 2), { mode: 0o600 })
             fs.renameSync(tmp, file)
         } catch { /* ignore */ }
+    }
+
+    private workspaceApprovalKey(workspace: string | null, cfg: McpServerConfig): string {
+        const fingerprint = crypto.createHash('sha256').update(JSON.stringify({
+            id: cfg.id,
+            transport: cfg.transport,
+            command: cfg.command ?? null,
+            args: cfg.args ?? [],
+            env: cfg.env ?? {},
+            cwd: cfg.cwd ?? null,
+            url: cfg.url ?? null,
+            headers: cfg.headers ?? {}
+        })).digest('hex').slice(0, 16)
+        return `${workspace ?? ''}::${cfg.id}::${fingerprint}`
+    }
+
+    private isServerApproved(cfg: McpServerConfig, workspace: string | null): boolean {
+        if (cfg.source === 'global') return true
+        return this.approvedWorkspaceConfigs.has(this.workspaceApprovalKey(workspace, cfg))
+    }
+
+    private isServerAllowed(cfg: McpServerConfig, workspace: string | null): boolean {
+        if (this.disabledIds.has(cfg.id)) return false
+        return this.isServerApproved(cfg, workspace)
     }
 
     private emitStatus(): void {
@@ -363,17 +396,20 @@ export class McpManager {
 
     listServers(): McpServerStatus[] {
         this.loadState()
+        const workspace = this.workspaceResolver()
         const out: McpServerStatus[] = []
         for (const cfg of this.configs.values()) {
             const conn = this.connections.get(cfg.id)
+            const approved = this.isServerApproved(cfg, workspace)
+            const enabled = !this.disabledIds.has(cfg.id) && approved
             out.push({
                 id: cfg.id,
                 name: cfg.name,
                 transport: cfg.transport,
-                enabled: !this.disabledIds.has(cfg.id),
+                enabled,
                 connected: Boolean(conn?.connected),
                 toolCount: conn?.tools.length ?? 0,
-                error: conn?.error,
+                error: conn?.error ?? (!approved ? 'Workspace MCP server requires explicit approval before running.' : undefined),
                 source: cfg.source
             })
         }
@@ -381,9 +417,10 @@ export class McpManager {
     }
 
     listTools(): McpToolDefinition[] {
+        const workspace = this.workspaceResolver()
         const tools: McpToolDefinition[] = []
         for (const conn of this.connections.values()) {
-            if (conn.connected && !this.disabledIds.has(conn.config.id)) {
+            if (conn.connected && this.isServerAllowed(conn.config, workspace)) {
                 tools.push(...conn.tools)
             }
         }
@@ -394,11 +431,12 @@ export class McpManager {
         this.loadState()
         const workspace = this.workspaceResolver()
         const discovered = discoverMcpConfigs(workspace, this.getUserData())
-        const nextIds = new Set(discovered.map(c => c.id))
+        const nextById = new Map(discovered.map(c => [c.id, c]))
 
-        // Tear down removed servers
+        // Tear down removed, disabled, or unapproved workspace servers
         for (const id of Array.from(this.connections.keys())) {
-            if (!nextIds.has(id) || this.disabledIds.has(id)) {
+            const nextCfg = nextById.get(id)
+            if (!nextCfg || !this.isServerAllowed(nextCfg, workspace)) {
                 this.disconnectServer(id)
             }
         }
@@ -409,7 +447,7 @@ export class McpManager {
         }
 
         await Promise.all(discovered.map(async (cfg) => {
-            if (this.disabledIds.has(cfg.id)) return
+            if (!this.isServerAllowed(cfg, workspace)) return
             const existing = this.connections.get(cfg.id)
             if (existing?.connected && JSON.stringify(existing.config) === JSON.stringify(cfg)) return
             this.disconnectServer(cfg.id)
@@ -422,12 +460,16 @@ export class McpManager {
 
     async toggleServer(serverId: string, enabled: boolean): Promise<{ ok: boolean; error?: string }> {
         this.loadState()
+        const workspace = this.workspaceResolver()
         const cfg = this.configs.get(serverId)
         if (!cfg) return { ok: false, error: `Unknown MCP server: ${serverId}` }
         if (enabled) {
             this.disabledIds.delete(serverId)
+            if (cfg.source !== 'global') {
+                this.approvedWorkspaceConfigs.add(this.workspaceApprovalKey(workspace, cfg))
+            }
             this.saveState()
-            await this.connectServer(cfg, this.workspaceResolver())
+            await this.connectServer(cfg, workspace)
         } else {
             this.disabledIds.add(serverId)
             this.saveState()
@@ -475,7 +517,8 @@ export class McpManager {
             env,
             shell: false,
             stdio: ['pipe', 'pipe', 'pipe'],
-            windowsHide: true
+            windowsHide: true,
+            windowsVerbatimArguments: wrapped.windowsVerbatimArguments
         })
 
         const conn: ActiveStdioConnection = {
@@ -547,7 +590,7 @@ export class McpManager {
             await this.sendStdioRpc(conn, 'initialize', {
                 protocolVersion: MCP_PROTOCOL_VERSION,
                 capabilities: {},
-                clientInfo: { name: 'Kalynt', version: '2.2.0' }
+                clientInfo: { name: 'Kalynt', version: '3.0.0' }
             })
             this.sendStdioNotification(conn, 'notifications/initialized', {})
             const listRes = await this.sendStdioRpc(conn, 'tools/list', {}) as { tools?: Array<{ name?: string; description?: string; inputSchema?: unknown }> }
@@ -624,8 +667,18 @@ export class McpManager {
             await this.sendHttpRpc(conn, 'initialize', {
                 protocolVersion: MCP_PROTOCOL_VERSION,
                 capabilities: {},
-                clientInfo: { name: 'Kalynt', version: '2.2.0' }
+                clientInfo: { name: 'Kalynt', version: '3.0.0' }
             })
+            // Streamable HTTP MCP servers expect notifications/initialized after initialize.
+            await fetch(conn.config.url!, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'application/json, text/event-stream',
+                    ...(conn.config.headers ?? {})
+                },
+                body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+            }).catch(() => undefined)
             const listRes = await this.sendHttpRpc(conn, 'tools/list', {}) as { tools?: Array<{ name?: string; description?: string; inputSchema?: unknown }> }
             conn.tools = (listRes?.tools ?? [])
                 .filter((t): t is { name: string; description?: string; inputSchema?: unknown } => typeof t?.name === 'string' && t.name.length > 0)

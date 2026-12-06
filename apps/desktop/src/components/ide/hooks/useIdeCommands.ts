@@ -10,6 +10,7 @@ import { useCommandStore } from '../../../stores/commandStore'
 import { rightPanelVisible, sidebarVisible, useLayoutStore } from '../../../stores/layoutStore'
 import type { OpenFilesApi } from './useOpenFiles'
 import type { RunnerApi } from './useRunner'
+import { INLINE_EDIT_EVENT } from '../editor/inlineEditUtils'
 
 export interface IdeActions {
     files: OpenFilesApi
@@ -109,9 +110,11 @@ export function useIdeCommands(actions: IdeActions) {
             runner.isBuilding && { id: 'build.stop', title: 'Stop build', shortcut: 'Ctrl+Shift+B', category: 'terminal', icon: 'Square', action: () => { void runner.stopBuild() } },
 
             !!folder && { id: 'git.commit', title: 'Git: Commit…', category: 'git', icon: 'GitCommit', action: () => layout().showSidePanel('git') },
+            !!folder && { id: 'git.inlineBlame', title: 'Git: Toggle inline blame', category: 'git', icon: 'GitCommit', action: () => layout().setEditorPref({ inlineBlame: !layout().inlineBlame }) },
             !!folder && { id: 'git.push', title: 'Git: Push', category: 'git', icon: 'ArrowUp', action: actions.gitPush },
             !!folder && { id: 'git.pull', title: 'Git: Pull', category: 'git', icon: 'ArrowDown', action: actions.gitPull },
 
+            hasFile && canEdit && { id: 'ai.inlineEdit', title: 'Inline AI edit', shortcut: 'Ctrl+K', category: 'ai', icon: 'Sparkles', action: () => window.dispatchEvent(new Event(INLINE_EDIT_EVENT)) },
             { id: 'ai.chat', title: 'Ask the agent', shortcut: 'Ctrl+L', category: 'ai', icon: 'Sparkles', action: () => { layout().showRightTab('agent'); window.dispatchEvent(new Event(AGENT_EVENTS.focus)) } },
             { id: 'ai.newChat', title: 'New agent conversation', category: 'ai', icon: 'MessageSquarePlus', action: () => { layout().showRightTab('agent'); window.dispatchEvent(new Event(AGENT_EVENTS.newChat)) } }
         ]

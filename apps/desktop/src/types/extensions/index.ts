@@ -322,6 +322,7 @@ export type MainProcessMessage =
   | { type: 'update-config'; extensionId: string; key: string; value: unknown }
 
 export interface ExtensionMetadata {
+  trustStatus?: 'verified' | 'unsigned'
   id: string
   name: string
   displayName?: string

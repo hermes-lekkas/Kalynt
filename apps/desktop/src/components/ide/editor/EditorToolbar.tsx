@@ -3,11 +3,12 @@
  */
 import {
     ArrowDownToLine, ArrowUpFromLine, Bug, ChevronDown, Columns2, Hammer, MoreHorizontal,
-    Pause, Play, Square, StepForward
+    Pause, Play, Sparkles, Square, StepForward
 } from 'lucide-react'
 import { useLayoutStore } from '../../../stores/layoutStore'
 import { formatShortcut } from '../../../stores/commandStore'
 import { IconButton, Menu, useMenuAnchor } from '../../ui'
+import { INLINE_EDIT_EVENT } from './inlineEditUtils'
 import type { RunnerApi } from '../hooks/useRunner'
 
 interface EditorToolbarProps {
@@ -110,6 +111,14 @@ export function EditorToolbar({ runner, language, hasFolder, canSplit, runEditor
                 </>
             ) : null}
 
+            <IconButton
+                size="sm"
+                tone="agent"
+                label="Inline AI edit"
+                shortcut={sc('Ctrl+K')}
+                icon={<Sparkles size={14} />}
+                onClick={() => window.dispatchEvent(new Event(INLINE_EDIT_EVENT))}
+            />
             <IconButton
                 size="sm"
                 label={splitEditor ? 'Close split' : 'Split editor'}

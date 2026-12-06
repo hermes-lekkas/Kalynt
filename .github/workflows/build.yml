@@ -18,9 +18,12 @@ jobs:
     # windows-latest now ships Visual Studio 2026, which node-gyp 11 can't detect
     # (it knows 2019 and 2022), so native modules fail to rebuild there.
     runs-on: windows-2022
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -38,7 +41,7 @@ jobs:
 
       - name: Build Rust Native Core
         working-directory: packages/native-core
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Test AI connections and command handling
         run: npm test --workspace=apps/desktop
@@ -75,9 +78,12 @@ jobs:
 
   build-macos:
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -95,7 +101,7 @@ jobs:
 
       - name: Build Rust Native Core
         working-directory: packages/native-core
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Test AI connections and command handling
         run: npm test --workspace=apps/desktop
@@ -146,9 +152,12 @@ jobs:
 
   build-linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Setup Node.js
         uses: actions/setup-node@v7
@@ -166,7 +175,7 @@ jobs:
 
       - name: Build Rust Native Core
         working-directory: packages/native-core
-        run: cargo build --release
+        run: cargo build --release --locked
 
       - name: Test AI connections and command handling
         run: npm test --workspace=apps/desktop

@@ -22,6 +22,7 @@ import { useAppStore } from '../stores/appStore'
 import { useNotificationStore } from '../stores/notificationStore'
 import { useUiStore } from '../stores/uiStore'
 import { p2pService, normalizeRoomId } from './p2pService'
+import { roomOwner } from './secureRoomId'
 import { securityLog } from './auditLogService'
 import {
     encryptRoomMessage,
@@ -41,7 +42,7 @@ import {
     cleanupRoom as cleanupPeerAuth
 } from './peerAuthService'
 
-const OWNER_PROOF_VERSION = 'ecdsa-p256-v1'
+const ownerProofVersion = (room: string) => roomOwner(room) ? 'ed25519-mldsa87-v3' : 'ecdsa-p256-v1'
 const PINNED_OWNER_STORAGE_PREFIX = 'kalynt-pinned-owner-'
 const MAX_ACTION_AGE_MS = 5 * 60 * 1000
 const MAX_FUTURE_SKEW_MS = 60 * 1000
@@ -435,7 +436,9 @@ class MemberSyncService {
     ): Promise<VerifiedOwnerInfo | null> {
         const key = normalizeRoomId(spaceId)
         const claim = this.readOwnerClaimFields(ownerRef)
-        if (!claim || claim.ownerProofVersion !== OWNER_PROOF_VERSION) {
+        const owner = roomOwner(key)
+        if (!claim || claim.ownerProofVersion !== ownerProofVersion(key) ||
+            (owner && (claim.ownerPeerId !== owner || claim.ownerId !== owner))) {
             return null
         }
 
@@ -465,6 +468,7 @@ class MemberSyncService {
         const key = normalizeRoomId(spaceId)
         const inMemory = this.verifiedOwners.get(key)
         if (inMemory) return inMemory
+        if (roomOwner(key)) return null // V3 signs its owner metadata again on every load.
         const persisted = loadPinnedOwner(key)
         if (persisted) {
             this.verifiedOwners.set(key, persisted)
@@ -476,7 +480,7 @@ class MemberSyncService {
     private pinVerifiedOwner(spaceId: string, owner: VerifiedOwnerInfo): void {
         const key = normalizeRoomId(spaceId)
         this.verifiedOwners.set(key, owner)
-        savePinnedOwner(key, owner)
+        if (!roomOwner(key)) savePinnedOwner(key, owner)
     }
 
     private async refreshVerifiedOwner(spaceId: string, ownerRef: Y.Map<string>): Promise<VerifiedOwnerInfo | null> {
@@ -526,7 +530,7 @@ class MemberSyncService {
         ) {
             return false
         }
-        if (record.role === 'owner') return false
+        if (record.role === 'owner' || (roomOwner(key) && record.grantedBy !== record.initiatorPeerId)) return false
 
         const ownerRef = doc.getMap<string>('metadata')
         const verifiedOwner = this.getPinnedOwner(key) || await this.refreshVerifiedOwner(key, ownerRef)
@@ -643,6 +647,8 @@ class MemberSyncService {
         ) {
             return false
         }
+
+        if (roomOwner(key) && (record.bannedBy !== record.initiatorPeerId || record.userId !== record.targetPeerId)) return false
 
         const ownerRef = doc.getMap<string>('metadata')
         const verifiedOwner = this.getPinnedOwner(key) || await this.refreshVerifiedOwner(key, ownerRef)
@@ -883,6 +889,8 @@ class MemberSyncService {
         displayName: string
     ): Promise<void> {
         const key = this.resolveSpaceKey(spaceId)
+        const genesisOwner = roomOwner(key)
+        if (genesisOwner && p2pService.getRoomAuthInfo(key).status !== 'authenticated') return
         if (this.spaceDocs.has(key)) {
             if (this.spaceAwareness.get(key) !== awareness) {
                 this.updateAwareness(key, awareness)
@@ -920,12 +928,22 @@ class MemberSyncService {
         // Bail if cleaned up while awaiting identity init
         if (this.spaceDocs.get(key) !== doc) return
 
+        if (genesisOwner) {
+            if (!localIdentity || p2pService.getRoomAuthInfo(key).status !== 'authenticated') {
+                this.cleanup(key)
+                return
+            }
+            userId = localIdentity.peerId
+            useMemberStore.setState({ userId, localUserId: userId })
+            this.spaceLocalUsers.set(key, { userId, displayName })
+        }
+
         // Load any locally pinned owner first, then verify existing owner proof or create an atomic ECDSA claim
         const pinnedOwner = this.getPinnedOwner(key)
         const existingClaim = this.readOwnerClaimFields(ownerRef)
         let verifiedOwner: VerifiedOwnerInfo | null = pinnedOwner
 
-        if (!existingClaim && !pinnedOwner) {
+        if (!existingClaim && !pinnedOwner && (!genesisOwner || localIdentity?.peerId === genesisOwner)) {
             // Check verified durable ban records before claiming ownership
             await this.refreshVerifiedBans(key, doc)
             if (this.findMatchingBanRecord(bannedRecordsMap, userId, localIdentity?.peerId)) {
@@ -945,7 +963,7 @@ class MemberSyncService {
                         ownerPeerId: signed.peerId,
                         ownerPublicKey: signed.publicKey,
                         ownerSignature: signed.signature,
-                        ownerProofVersion: OWNER_PROOF_VERSION
+                        ownerProofVersion: ownerProofVersion(key)
                     }
                     doc.transact(() => {
                         // Atomic JSON claim prevents multi-key CRDT tearing; legacy keys kept for backward compatibility
@@ -955,7 +973,7 @@ class MemberSyncService {
                         ownerRef.set('ownerPeerId', signed.peerId)
                         ownerRef.set('ownerPublicKey', signed.publicKey)
                         ownerRef.set('ownerSignature', signed.signature)
-                        ownerRef.set('ownerProofVersion', OWNER_PROOF_VERSION)
+                        ownerRef.set('ownerProofVersion', ownerProofVersion(key))
                     })
                     verifiedOwner = {
                         ownerId: userId,
@@ -1110,7 +1128,8 @@ class MemberSyncService {
         })
 
         const members: WorkspaceMember[] = []
-        membersMap.forEach((member) => {
+        membersMap.forEach((member, id) => {
+            if (roomOwner(key) && (!member || id !== member.userId || id !== member.peerId || !/^[0-9a-f]{64}$/.test(id))) return
             const isBannedById = bannedUsersSet.has(member.userId)
             const isBannedByPeer = Boolean(member.peerId && bannedPeerIdsSet.has(member.peerId))
             if ((isBannedById || isBannedByPeer) && member.userId !== ownerId) return
@@ -1231,6 +1250,7 @@ class MemberSyncService {
         }
 
         // Verify ECDSA signature and peerId binding
+        if (roomOwner(spaceId) && action.initiatorId !== peerId) return
         const canonicalPayload = buildModerationPayload(spaceId, action)
         const signatureValid = await verifyPayloadSignature(canonicalPayload, signature, publicKey, peerId)
         if (!signatureValid) {
@@ -1478,6 +1498,10 @@ class MemberSyncService {
             timestamp: Date.now()
         }
 
+        if (roomOwner(key)) {
+            if (myUserId !== roomOwner(key)) return false
+            await p2pService.removeRoomMember(key, targetUserId)
+        }
         const sent = await this.broadcastModerationAction(key, awareness, kickAction)
         if (!sent) return false
 
@@ -1515,7 +1539,7 @@ class MemberSyncService {
 
         const banRecordPayload = buildBanRecordPayload(key, {
             userId: targetUserId,
-            targetPeerId: targetMember?.peerId,
+            targetPeerId: roomOwner(key) ? targetUserId : targetMember?.peerId,
             bannedBy: myUserId,
             bannedAt,
             reason
@@ -1528,7 +1552,7 @@ class MemberSyncService {
 
         const banRecord: BannedMemberRecord = {
             userId: targetUserId,
-            targetPeerId: targetMember?.peerId,
+            targetPeerId: roomOwner(key) ? targetUserId : targetMember?.peerId,
             displayName: targetMember?.displayName || targetUserId,
             role: targetMember?.role === 'owner' ? 'member' : (targetMember?.role || 'member'),
             joinedAt: targetMember?.joinedAt || bannedAt,
@@ -1549,6 +1573,10 @@ class MemberSyncService {
             timestamp: bannedAt
         }
 
+        if (roomOwner(key)) {
+            if (myUserId !== roomOwner(key)) return false
+            await p2pService.removeRoomMember(key, targetUserId)
+        }
         const sent = await this.broadcastModerationAction(key, awareness, banAction)
         if (!sent) return false
 

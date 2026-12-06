@@ -65,22 +65,64 @@ const WINDOWS_TOOL_DIRS = (): string[] => {
     ]
 }
 
-function enhancedPath(): string {
-    let current = withManagedPath(process.env.PATH || '')
-    if (!isWindows) return current
-    for (const dir of WINDOWS_TOOL_DIRS()) {
-        if (fs.existsSync(dir) && !current.toLowerCase().includes(dir.toLowerCase())) current = `${dir};${current}`
+/**
+ * Returns a copy of `env` with a single canonical `PATH` key, stripping any
+ * case-variant duplicates (e.g. Windows `Path` + `PATH`) that corrupt CreateProcess.
+ */
+export function setEnvPath(env: NodeJS.ProcessEnv, nextPath: string): NodeJS.ProcessEnv {
+    const out: NodeJS.ProcessEnv = {}
+    for (const [k, v] of Object.entries(env)) {
+        if (k.toLowerCase() === 'path') continue
+        out[k] = v
     }
-    return current
+    out.PATH = nextPath
+    return out
+}
+
+export function readEnvPath(env: NodeJS.ProcessEnv = process.env): string {
+    for (const [k, v] of Object.entries(env)) {
+        if (k.toLowerCase() === 'path' && typeof v === 'string' && v) return v
+    }
+    return ''
+}
+
+export function enhancedPath(): string {
+    const sep = path.delimiter
+    const base = readEnvPath(process.env)
+    const extraDirs = isWindows ? WINDOWS_TOOL_DIRS() : COMMON_UNIX_DIRS()
+    const parts = base ? base.split(sep).filter(Boolean) : []
+    const seen = new Set(parts.map(p => (isWindows ? p.toLowerCase() : p)))
+
+    // On macOS GUI (.app) launches, PATH is minimal (/usr/bin:/bin:/usr/sbin:/sbin),
+    // so prepend Homebrew/user tool dirs ahead of /usr/bin. On Windows, append
+    // fallback tool dirs after existing PATH so user/managed tools take priority.
+    const toAdd: string[] = []
+    for (const dir of extraDirs) {
+        if (!dir) continue
+        const key = isWindows ? dir.toLowerCase() : dir
+        if (!seen.has(key) && fs.existsSync(dir)) {
+            seen.add(key)
+            toAdd.push(dir)
+        }
+    }
+
+    const combined = process.platform === 'darwin'
+        ? [...toAdd, ...parts].join(sep)
+        : [...parts, ...toAdd].join(sep)
+
+    // Always place Kalynt-managed runtimes first so they are never shadowed.
+    return withManagedPath(combined)
 }
 
 export function safeEnv(extra: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {}
     for (const key of SAFE_ENV_VARS) {
+        if (key.toLowerCase() === 'path') continue
         if (process.env[key] !== undefined) env[key] = process.env[key]
     }
-    env.PATH = enhancedPath()
-    return { ...env, ...managedEnv(), ...extra }
+    const merged = { ...env, ...managedEnv(), ...extra }
+    const customPath = readEnvPath(extra)
+    return setEnvPath(merged, customPath || enhancedPath())
 }
 
 const cache = new Map<string, string | null>()
@@ -89,13 +131,67 @@ export function clearBinaryCache(): void {
     cache.clear()
 }
 
-// The Microsoft Store "python" stubs open the Store instead of running code.
+// The Microsoft Store "python" stubs open the Store instead of running code,
+// Windows System32\bash.exe launches WSL rather than Git Bash, and macOS
+// /usr/bin/* shims pop up Apple Xcode CLT / JDK install dialogs on fresh Macs.
 const isStoreStub = (p: string) => isWindows && /\\WindowsApps\\/i.test(p)
+const isWslBashStub = (name: string, p: string) =>
+    isWindows && name.toLowerCase() === 'bash' && /\\Windows\\System32\\bash\.exe$/i.test(p)
+
+const APPLE_CLT_STUB_NAMES = new Set(['git', 'python3', 'gcc', 'g++', 'clang', 'clang++', 'swift', 'make', 'cc', 'c++'])
+const APPLE_JAVA_STUB_NAMES = new Set(['java', 'javac'])
+
+function hasMacXcodeClt(): boolean {
+    return (
+        fs.existsSync('/Library/Developer/CommandLineTools/usr/bin/git') ||
+        fs.existsSync('/Applications/Xcode.app/Contents/Developer/usr/bin/git')
+    )
+}
+
+function hasMacSystemJdk(): boolean {
+    if (process.env.JAVA_HOME && fs.existsSync(path.join(process.env.JAVA_HOME, 'bin', 'java'))) {
+        return true
+    }
+    const home = process.env.HOME || ''
+    for (const dir of ['/Library/Java/JavaVirtualMachines', path.join(home, 'Library', 'Java', 'JavaVirtualMachines')]) {
+        try {
+            if (fs.existsSync(dir) && fs.readdirSync(dir).some(entry => !entry.startsWith('.'))) {
+                return true
+            }
+        } catch { /* ignore */ }
+    }
+    return false
+}
+
+/**
+ * Returns true if `binPath` is a macOS `/usr/bin/*` stub shim that would
+ * trigger a modal Apple "Install Command Line Developer Tools" or JDK popup.
+ */
+export function isAppleStubBinary(binPath: string): boolean {
+    if (process.platform !== 'darwin') return false
+    const normalized = path.resolve(binPath)
+    if (path.dirname(normalized) !== '/usr/bin') return false
+    const base = path.basename(normalized)
+    if (APPLE_CLT_STUB_NAMES.has(base)) return !hasMacXcodeClt()
+    if (APPLE_JAVA_STUB_NAMES.has(base)) return !hasMacSystemJdk()
+    return false
+}
 
 const COMMON_UNIX_DIRS = () => {
     const home = process.env.HOME || ''
-    return ['/usr/local/bin', '/usr/bin', '/opt/homebrew/bin', path.join(home, '.local', 'bin'), path.join(home, '.cargo', 'bin'),
-        path.join(home, '.npm-global', 'bin'), path.join(home, '.pyenv', 'shims'), path.join(home, 'go', 'bin'), path.join(home, '.deno', 'bin'), path.join(home, '.bun', 'bin')]
+    return [
+        '/opt/homebrew/bin',
+        '/opt/homebrew/sbin',
+        '/usr/local/bin',
+        path.join(home, '.local', 'bin'),
+        path.join(home, '.cargo', 'bin'),
+        path.join(home, 'go', 'bin'),
+        path.join(home, '.npm-global', 'bin'),
+        path.join(home, '.pyenv', 'shims'),
+        path.join(home, '.deno', 'bin'),
+        path.join(home, '.bun', 'bin'),
+        '/usr/bin'
+    ]
 }
 
 /** Resolves a tool from the bundled bin folder, the project's node_modules/.bin, PATH, then common install folders. */
@@ -107,7 +203,8 @@ export async function findBinary(name: string, workspacePath?: string | null): P
     const key = `${name}:${workspacePath ?? ''}`
     if (cache.has(key)) return cache.get(key)!
 
-    const remember = (value: string | null) => { cache.set(key, value); return value }
+    // Only cache positive hits so installing a runtime works immediately without restarting.
+    const remember = (value: string | null) => { if (value !== null) cache.set(key, value); return value }
     const executable = async (p: string): Promise<boolean> => {
         try {
             const stat = await fs.promises.stat(p)
@@ -134,8 +231,14 @@ export async function findBinary(name: string, workspacePath?: string | null): P
     }
 
     try {
-        const all = execFileSync(isWindows ? 'where' : 'which', [name], { encoding: 'utf8', timeout: 2000, stdio: ['ignore', 'pipe', 'ignore'] })
-            .split(/\r?\n/).map(l => l.trim()).filter(p => p && !isStoreStub(p))
+        const all = execFileSync(isWindows ? 'where' : 'which', [name], {
+            encoding: 'utf8',
+            timeout: 2000,
+            stdio: ['ignore', 'pipe', 'ignore'],
+            windowsHide: true,
+            env: setEnvPath(process.env, enhancedPath())
+        })
+            .split(/\r?\n/).map(l => l.trim()).filter(p => p && !isStoreStub(p) && !isWslBashStub(name, p) && !isAppleStubBinary(p))
         // On Windows `where npm` also lists the extensionless shell script, which can't be spawned.
         const found = isWindows ? all.find(p => /\.(exe|cmd|bat|com)$/i.test(p)) : all[0]
         if (found) return remember(found)
@@ -147,7 +250,7 @@ export async function findBinary(name: string, workspacePath?: string | null): P
         ? [path.join(process.env.APPDATA || '', 'npm', `${name}.cmd`), ...WINDOWS_TOOL_DIRS().flatMap(dir => [path.join(dir, `${name}.exe`), path.join(dir, `${name}.cmd`)])]
         : COMMON_UNIX_DIRS().map(dir => path.join(dir, name))
     for (const candidate of candidates) {
-        if (await executable(candidate)) return remember(candidate)
+        if (!isAppleStubBinary(candidate) && await executable(candidate)) return remember(candidate)
     }
     return remember(null)
 }
@@ -237,7 +340,7 @@ export function killProcessTree(proc: ChildProcess): Promise<void> {
         treeKill(proc.pid!, 'SIGKILL', err => {
             if (err) {
                 try {
-                    if (isWindows) spawn('taskkill', ['/pid', String(proc.pid), '/f', '/t'])
+                    if (isWindows) spawn('taskkill', ['/pid', String(proc.pid), '/f', '/t'], { windowsHide: true })
                     else proc.kill('SIGKILL')
                 } catch {
                     // Already gone.

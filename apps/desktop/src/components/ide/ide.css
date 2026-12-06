@@ -11,7 +11,7 @@
     min-width: 0;
     display: flex;
     flex-direction: column;
-    background: var(--surface);
+    background: transparent;
     overflow: hidden;
 }
 
@@ -31,7 +31,9 @@
     min-height: 0;
     display: flex;
     flex-direction: column;
-    background: var(--surface);
+    background: var(--glass-chrome);
+    backdrop-filter: var(--glass-blur-sm);
+    -webkit-backdrop-filter: var(--glass-blur-sm);
     overflow: hidden;
 }
 
@@ -39,7 +41,7 @@
 .ide__side {
     min-width: 180px;
     max-width: calc((100% - 484px) * .40);
-    background: var(--sidebar);
+    background: var(--glass-sidebar);
 }
 
 .ide__right {
@@ -116,8 +118,10 @@
     flex-direction: column;
     justify-content: space-between;
     padding: var(--sp-3) 0;
-    background: var(--surface);
-    border-right: 1px solid var(--line);
+    background: var(--glass-chrome);
+    backdrop-filter: var(--glass-blur-sm);
+    -webkit-backdrop-filter: var(--glass-blur-sm);
+    border-right: 1px solid var(--glass-border);
 }
 
 .activity-bar__group {
@@ -205,8 +209,11 @@
     height: var(--statusbar-h);
     padding: 0 var(--sp-3);
     flex-shrink: 0;
-    background: var(--surface);
-    border-top: 1px solid var(--line);
+    background: var(--glass-chrome);
+    backdrop-filter: var(--glass-blur-sm);
+    -webkit-backdrop-filter: var(--glass-blur-sm);
+    border-top: 1px solid var(--glass-border);
+    box-shadow: var(--rim-subtle);
     font-size: var(--fs-xs);
     color: var(--text-3);
     overflow: hidden;
@@ -296,6 +303,112 @@ button.statusbar__item:disabled {
 
 .statusbar__item.is-danger {
     color: var(--danger);
+}
+
+.statusbar__pq {
+    color: var(--agent);
+    background: var(--agent-soft);
+    border: 1px solid var(--agent-line);
+    font-weight: var(--fw-medium);
+}
+
+.statusbar__pq:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--agent) 18%, transparent);
+    color: var(--agent);
+}
+
+/* Post-Quantum Security Shield popover */
+.pq-shield {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-5);
+    padding: var(--sp-5);
+}
+
+.pq-shield__head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+}
+
+.pq-shield__title {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-weight: var(--fw-semibold);
+    color: var(--text);
+}
+
+.pq-shield__title svg {
+    color: var(--agent);
+}
+
+.pq-shield__specs {
+    margin: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-4);
+    border-radius: var(--r-2);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border);
+}
+
+.pq-shield__specs > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.pq-shield__specs dt {
+    font-size: var(--fs-xs);
+    color: var(--text-3);
+}
+
+.pq-shield__specs dd {
+    margin: 0;
+    font-size: var(--fs-xs);
+    color: var(--text);
+}
+
+.pq-shield__fp {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-2);
+}
+
+.pq-shield__fp code {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    color: var(--text-2);
+    line-height: 1.45;
+}
+
+.pq-shield__copy {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: var(--r-1);
+    color: var(--text-3);
+    flex-shrink: 0;
+    transition: background var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.pq-shield__copy:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.pq-shield__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-2);
 }
 
 .statusbar__agent svg {

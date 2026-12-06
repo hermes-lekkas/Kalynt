@@ -6,6 +6,8 @@ import { app } from 'electron'
 import type { IpcMain, BrowserWindow } from 'electron'
 import { sendToWindow } from '../utils/window'
 import { readSecret } from './safeStorage'
+import { releaseProof, verifyArtifact, type TrustProof } from '../services/artifactTrust'
+import { basename } from 'node:path'
 
 /**
  * Secure Auto-Update Handler for Kalynt
@@ -34,17 +36,20 @@ interface UpdateProgress {
 }
 
 let updateCheckInProgress = false
+let backgroundCheckInProgress = false
 let downloadInProgress = false
 let updateDownloaded = false
+let downloadedEvent: { downloadedFile: string; version: string } | null = null
+let trustedDownload: { path: string; version: string; proof: TrustProof } | null = null
 let installing = false
 let startupCheckTimer: NodeJS.Timeout | null = null
 let periodicCheckTimer: NodeJS.Timeout | null = null
 /** Kept so every later check uses it; configuring without a token would drop it. */
 let configuredToken: string | undefined
 
-function loadStoredUpdateToken(): string | undefined {
+async function loadStoredUpdateToken(): Promise<string | undefined> {
     try {
-        const stored = readSecret(app.getPath('userData'), 'github-update-token')
+        const stored = await readSecret(app.getPath('userData'), 'github-update-token')
         return stored && stored.trim() ? stored.trim() : undefined
     } catch {
         return undefined
@@ -90,8 +95,6 @@ function configureAutoUpdater(githubToken?: string | null) {
         configuredToken = undefined
     } else if (typeof githubToken === 'string') {
         configuredToken = githubToken
-    } else {
-        configuredToken = loadStoredUpdateToken() ?? configuredToken
     }
     const activeToken = configuredToken
     // Enable logging
@@ -215,7 +218,7 @@ export function registerUpdateHandlers(
             console.log('[Update] Checking for updates...')
 
             // Re-configure right before check to ensure settings are fresh
-            configureAutoUpdater()
+            configureAutoUpdater(await loadStoredUpdateToken() ?? configuredToken)
 
             const result = await autoUpdater.checkForUpdates()
 
@@ -274,7 +277,7 @@ export function registerUpdateHandlers(
      * Download update
      */
     ipcMain.handle('update:download', async () => {
-        if (downloadInProgress) {
+        if (downloadInProgress || installing) {
             return {
                 success: false,
                 error: 'Download already in progress'
@@ -286,7 +289,19 @@ export function registerUpdateHandlers(
         try {
             console.log('[Update] Starting update download...')
 
-            await autoUpdater.downloadUpdate()
+            downloadedEvent = null
+            trustedDownload = null
+            const files = await autoUpdater.downloadUpdate()
+            const event = downloadedEvent as { downloadedFile: string; version: string } | null
+            if (!event || files.length !== 1 || files[0] !== event.downloadedFile) {
+                throw new Error('Cannot verify all downloaded update artifacts')
+            }
+            const file = files[0]
+            const proof = await releaseProof(file, event.version, configuredToken)
+            await verifyArtifact(proof, 'release', 'kalynt-desktop', event.version, file, basename(file))
+            trustedDownload = { path: file, version: event.version, proof }
+            updateDownloaded = true
+            sendToWindow(getMainWindow(), 'update:downloaded', describe(event))
 
             return { success: true }
         } catch (error) {
@@ -304,7 +319,7 @@ export function registerUpdateHandlers(
      * Install update and restart app
      */
     ipcMain.handle('update:install', async () => {
-        if (!updateDownloaded) {
+        if (!updateDownloaded || !trustedDownload || downloadInProgress) {
             return {
                 success: false,
                 error: 'No downloaded update is ready to install'
@@ -320,6 +335,8 @@ export function registerUpdateHandlers(
             console.log('[Update] Installing update and restarting...')
 
             installing = true
+            const { proof, version, path } = trustedDownload
+            await verifyArtifact(proof, 'release', 'kalynt-desktop', version, path, basename(path))
             setImmediate(() => {
                 try {
                     autoUpdater.quitAndInstall(false, true)
@@ -391,16 +408,20 @@ function setupAutoUpdaterEvents(getMainWindow: () => BrowserWindow | null) {
     })
     autoUpdater.on('update-downloaded', info => {
         console.log('[Update] Update downloaded:', info.version)
-        downloadInProgress = false
-        updateDownloaded = true
-        send('update:downloaded', describe(info))
+        downloadedEvent = { downloadedFile: info.downloadedFile, version: info.version }
     })
     autoUpdater.on('error', error => {
         console.error('[Update] Error:', error)
+        const silentBackground = backgroundCheckInProgress
         updateCheckInProgress = false
+        backgroundCheckInProgress = false
         downloadInProgress = false
         installing = false
-        send('update:error', { message: error.message })
+        // Suppress transient network/offline errors during silent background checks
+        // so the titlebar never displays an un-dismissible red "Update failed" badge.
+        if (!silentBackground) {
+            send('update:error', { message: error.message })
+        }
     })
 }
 
@@ -415,14 +436,16 @@ export async function initializeAutoUpdater(_mainWindow: BrowserWindow) {
         const runScheduledCheck = async (label: string) => {
             if (updateCheckInProgress || downloadInProgress || installing) return
             updateCheckInProgress = true
+            backgroundCheckInProgress = true
             try {
                 console.log(`[Update] Performing ${label} update check...`)
-                configureAutoUpdater()
+                configureAutoUpdater(await loadStoredUpdateToken() ?? configuredToken)
                 await autoUpdater.checkForUpdates()
             } catch (error) {
                 console.error(`[Update] ${label} check failed:`, error)
             } finally {
                 updateCheckInProgress = false
+                backgroundCheckInProgress = false
             }
         }
 

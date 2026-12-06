@@ -9,6 +9,7 @@ import { useEffect, useRef } from 'react'
 import { rightPanelVisible, sidebarVisible, useLayoutStore } from '../../../stores/layoutStore'
 import { hasOpenLayer } from '../../ui'
 import { AGENT_EVENTS, focusWorkspaceReplace, focusWorkspaceSearch, openProblemsPanel, type IdeActions } from './useIdeCommands'
+import { INLINE_EDIT_EVENT } from '../editor/inlineEditUtils'
 
 export function useIdeShortcuts(enabled: boolean, actions: IdeActions) {
     const ref = useRef(actions)
@@ -31,10 +32,11 @@ export function useIdeShortcuts(enabled: boolean, actions: IdeActions) {
             if (inTerminal && !isTerminalToggle && !isDebugFnKey) return
 
             // Explicit Alt+Mod shortcut (must come before !e.altKey guards; exclude AltGr on European keyboards).
-            if (mod && e.altKey && !e.shiftKey && !e.getModifierState('AltGraph') && key === 's') {
+            // Match e.code as well as e.key so macOS Option-composed characters (ß, Ω) still trigger shortcuts.
+            if (mod && e.altKey && !e.shiftKey && !e.getModifierState('AltGraph') && (key === 's' || e.code === 'KeyS')) {
                 return run(() => { if (canEdit) void files.saveAll() })
             }
-            if (e.altKey && !mod && !e.shiftKey && key === 'z') {
+            if (e.altKey && !mod && !e.shiftKey && (key === 'z' || e.code === 'KeyZ')) {
                 return run(() => layout.setEditorPref({ wordWrap: !layout.wordWrap }))
             }
 
@@ -61,6 +63,9 @@ export function useIdeShortcuts(enabled: boolean, actions: IdeActions) {
                         return run(() => layout.setEditorPref({ splitEditor: !layout.splitEditor }))
                     }
                     return
+                }
+                if (!e.shiftKey && key === 'k' && files.activeFile && canEdit) {
+                    return run(() => window.dispatchEvent(new Event(INLINE_EDIT_EVENT)))
                 }
                 if (!e.shiftKey && key === 'l') return run(() => {
                     layout.showRightTab('agent')

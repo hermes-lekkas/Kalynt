@@ -31,8 +31,9 @@ function parseDarwinVmStatAvailable(output: string): number | null {
     const free = readPages('Pages free')
     const inactive = readPages('Pages inactive')
     const speculative = readPages('Pages speculative')
-    const purgeable = readPages('Pages purgeable')
-    const pages = free + inactive + speculative + purgeable
+    // Note: macOS vm_stat already includes "Pages purgeable" inside "Pages inactive";
+    // adding purgeable again would double-count reclaimable memory.
+    const pages = free + inactive + speculative
     if (!Number.isFinite(pages) || pages <= 0) return null
     return Math.min(os.totalmem(), pages * pageSize)
 }
@@ -51,7 +52,7 @@ function refreshDarwinAvailableAsync(): void {
     })
 }
 
-/** Prefer Linux MemAvailable and macOS vm_stat (free + inactive + speculative + purgeable); fall back to os.freemem. */
+/** Prefer Linux MemAvailable and macOS vm_stat (free + inactive + speculative); fall back to os.freemem. */
 export function readMemorySnapshot(): MemorySnapshot {
     if (process.platform === 'linux') {
         try {

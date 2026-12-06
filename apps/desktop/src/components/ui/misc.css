@@ -112,19 +112,21 @@
     gap: var(--sp-2);
     height: 20px;
     padding: 0 var(--sp-3);
-    border-radius: var(--r-1);
+    border-radius: var(--r-pill);
+    border: 1px solid var(--glass-border);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     white-space: nowrap;
-    background: var(--hover);
+    background: var(--glass-card);
     color: var(--text-2);
+    box-shadow: var(--rim-subtle);
 }
 
-.k-badge--agent { background: var(--agent-soft); color: var(--agent); }
-.k-badge--success { background: var(--success-soft); color: var(--success); }
-.k-badge--warning { background: var(--warning-soft); color: var(--warning); }
-.k-badge--danger { background: var(--danger-soft); color: var(--danger); }
-.k-badge--info { background: var(--info-soft); color: var(--info); }
+.k-badge--agent { background: var(--agent-soft); border-color: var(--agent-line); color: var(--agent); }
+.k-badge--success { background: var(--success-soft); border-color: color-mix(in srgb, var(--success) 32%, transparent); color: var(--success); }
+.k-badge--warning { background: var(--warning-soft); border-color: color-mix(in srgb, var(--warning) 32%, transparent); color: var(--warning); }
+.k-badge--danger { background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 32%, transparent); color: var(--danger); }
+.k-badge--info { background: var(--info-soft); border-color: color-mix(in srgb, var(--info) 32%, transparent); color: var(--info); }
 
 /* Status dot */
 .k-dot {
@@ -156,13 +158,14 @@
     align-items: center;
     height: 18px;
     padding: 0 5px;
-    border: 1px solid var(--line-strong);
+    border: 1px solid var(--glass-border-strong);
     border-bottom-width: 2px;
     border-radius: var(--r-1);
     font-family: var(--font-ui);
     font-size: var(--fs-xs);
     color: var(--text-2);
-    background: var(--raised);
+    background: var(--glass-card);
+    box-shadow: var(--rim-subtle);
     white-space: nowrap;
 }
 

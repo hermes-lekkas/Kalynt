@@ -285,10 +285,18 @@ async function executeCalls(session: AgentSession, calls: ToolCall[], checkpoint
 
         if (needsApproval(tool, call.arguments, options.mode, options.memory)) {
             const ctx = contextFor(call)
-            const preview = await tool.preview?.(call.arguments, ctx).catch(() => null) ?? null
-            // An edit that can't apply (text not found, file missing) changes nothing:
-            // let it fail straight back to the model instead of asking first.
-            if (tool.preview && !preview) {
+            let preview: Awaited<ReturnType<NonNullable<typeof tool.preview>>> = null
+            let previewThrew = false
+            if (tool.preview) {
+                try {
+                    preview = await tool.preview(call.arguments, ctx)
+                } catch {
+                    previewThrew = true
+                }
+            }
+            // Only fast-fail edit tools when preview cleanly returns null (e.g. target text not found).
+            // Never bypass the approval gate if preview throws or for execute/delete/read-diagnostic tools.
+            if (tool.preview && !preview && !previewThrew && tool.kind === 'edit') {
                 await run(call, tool)
                 continue
             }

@@ -46,21 +46,26 @@
 .k-btn--primary {
     background: var(--primary);
     color: var(--on-primary);
+    box-shadow: var(--rim-subtle), 0 1px 2px rgba(0, 0, 0, 0.16);
 }
 
 .k-btn--primary:hover:not(:disabled) {
     background: var(--primary-hover);
+    box-shadow: var(--rim-subtle), 0 4px 12px rgba(0, 0, 0, 0.18);
 }
 
 .k-btn--secondary {
-    background: var(--raised);
-    border-color: var(--line-strong);
+    background: var(--glass-card);
+    backdrop-filter: var(--glass-blur-sm);
+    -webkit-backdrop-filter: var(--glass-blur-sm);
+    border-color: var(--glass-border-strong);
     box-shadow: var(--rim-subtle);
     color: var(--text);
 }
 
 .k-btn--secondary:hover:not(:disabled) {
-    background: var(--hover);
+    background: var(--glass-card-hover);
+    border-color: var(--line-strong);
 }
 
 .k-btn--ghost {

@@ -5,16 +5,21 @@ node_modules/
 
 # GitHub directory (allowlist tracked hooks, workflows, and issue templates)
 .github/*
+!.github/CODEOWNERS
+!.github/dependabot.yml
 !.github/ISSUE_TEMPLATE/
 !.github/ISSUE_TEMPLATE/**
 !.github/PULL_REQUEST_TEMPLATE.md
 !.github/SUPPORT.md
 !.github/hooks/
 !.github/hooks/**
+!.github/scripts/
+!.github/scripts/pin-actions-sha.sh
 !.github/workflows/
 .github/workflows/*
 !.github/workflows/build.yml
 !.github/workflows/pages.yml
+!.github/workflows/security-audit.yml
 !.github/workflows/verify.yml
 
 # Build outputs
@@ -33,6 +38,7 @@ node_modules/
 # Logs
 *.log
 *.txt
+!packages/native-core/src/crypto/trust-roots.txt
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*

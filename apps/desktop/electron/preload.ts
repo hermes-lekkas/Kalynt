@@ -31,7 +31,9 @@ const windowControlsApi: WindowControlsAPI = {
     maximize: () => ipcRenderer.invoke('maximize-window'),
     close: () => ipcRenderer.invoke('close-window'),
     isMaximized: () => ipcRenderer.invoke('is-window-maximized'),
-    onMaximizedChange: (callback: (maximized: boolean) => void) => subscribe('window:maximized-changed', callback)
+    onMaximizedChange: (callback: (maximized: boolean) => void) => subscribe('window:maximized-changed', callback),
+    isFullScreen: () => ipcRenderer.invoke('is-window-fullscreen'),
+    onFullScreenChange: (callback: (fullscreen: boolean) => void) => subscribe('window:fullscreen-changed', callback)
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {

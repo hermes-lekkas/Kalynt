@@ -1,6 +1,6 @@
 {
     "name": "@kalynt/desktop",
-    "version": "2.2.0",
+    "version": "3.0.0",
     "private": true,
     "productName": "Kalynt",
     "author": {
@@ -164,7 +164,16 @@
             "hardenedRuntime": true,
             "entitlements": "build/entitlements.mac.plist",
             "entitlementsInherit": "build/entitlements.mac.plist",
-            "gatekeeperAssess": false
+            "gatekeeperAssess": false,
+            "extendInfo": {
+                "LSMinimumSystemVersion": "13.0",
+                "NSHighResolutionCapable": true,
+                "NSSupportsAutomaticGraphicsSwitching": true,
+                "NSLocalNetworkUsageDescription": "Kalynt uses the local network to connect to local AI servers (Ollama/LM Studio), local debuggers, and peer-to-peer collaboration rooms.",
+                "NSDesktopFolderUsageDescription": "Kalynt accesses your Desktop folder when you open a project located there.",
+                "NSDocumentsFolderUsageDescription": "Kalynt accesses your Documents folder when you open a project located there.",
+                "NSDownloadsFolderUsageDescription": "Kalynt accesses your Downloads folder when you open a project located there."
+            }
         },
         "linux": {
             "icon": "public/Kalynt.png",

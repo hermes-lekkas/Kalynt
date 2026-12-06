@@ -201,6 +201,8 @@ export interface WindowControlsAPI {
     close: () => Promise<void>
     isMaximized: () => Promise<boolean>
     onMaximizedChange: (callback: (maximized: boolean) => void) => () => void
+    isFullScreen?: () => Promise<boolean>
+    onFullScreenChange?: (callback: (fullscreen: boolean) => void) => () => void
 }
 
 export interface SafeStorageBackendStatus {

@@ -2,102 +2,79 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 import { useEffect, useState } from 'react'
-import { Eye, EyeOff } from 'lucide-react'
+import { Check, Copy, Eye, EyeOff, KeyRound, Lock, RefreshCw, ShieldCheck } from 'lucide-react'
 import { useAppStore } from '../../stores/appStore'
-import { encryptionService } from '../../services/encryptionService'
-import { disableRoomEncryption, initializeRoomEncryption } from '../../services/encryptedProvider'
+import { roomOwner } from '../../services/secureRoomId'
 import { p2pService } from '../../services/p2pService'
-import { clearRoomPassword, getRoomPassword, setRoomPassword } from '../../services/roomPasswordStore'
-import { Badge, Button, Field, IconButton, TextInput, confirmAction } from '../ui'
+import { Badge, Button, Field, IconButton, TextInput } from '../ui'
 import { SavedNote, SettingsPage, SettingsSection } from './parts'
 
-function WorkspaceEncryption({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
-    // The saved password: undefined while loading from secure storage, null when there is none.
-    const [stored, setStored] = useState<string | null | undefined>(undefined)
-    const [password, setPassword] = useState('')
-    const [visible, setVisible] = useState(false)
-    const [saved, setSaved] = useState(false)
-    const [error, setError] = useState<string | null>(null)
-    const active = !!stored
+function formatFingerprint(hex: string): string {
+    return hex.replace(/(.{4})(?=.)/g, '$1 ').trim()
+}
 
-    useEffect(() => {
-        let live = true
-        getRoomPassword(spaceId).then(value => {
-            if (!live) return
-            setStored(value)
-            if (value) setPassword(current => current || value)
-        })
-        return () => { live = false }
-    }, [spaceId])
-
-    const save = async () => {
-        if (!password.trim()) return
-        setError(null)
-        try {
-            await setRoomPassword(spaceId, password)
-            await initializeRoomEncryption(spaceId, password)
-            if (p2pService.isConnected(spaceId)) {
-                await p2pService.reconnect(spaceId, password)
-            }
-        } catch (e) {
-            setError(e instanceof Error ? e.message : String(e))
-            return
-        }
-        setStored(password)
-        setSaved(true)
-        setTimeout(() => setSaved(false), 1800)
+function FingerprintBox({ value, label }: { value: string; label: string }) {
+    const [copied, setCopied] = useState(false)
+    const copy = () => {
+        void navigator.clipboard?.writeText(value)
+        setCopied(true)
+        setTimeout(() => setCopied(false), 1600)
     }
-
-    const turnOff = async () => {
-        const ok = await confirmAction({
-            title: 'Turn off the room password?',
-            message: 'New team messages will be sent without end-to-end encryption, and people can join with the room code alone.',
-            confirmLabel: 'Turn off',
-            danger: true
-        })
-        if (!ok) return
-        setError(null)
-        try {
-            await clearRoomPassword(spaceId)
-            encryptionService.clearRoomKey(spaceId)
-            disableRoomEncryption(spaceId)
-            if (p2pService.isConnected(spaceId)) {
-                await p2pService.reconnect(spaceId, null)
-            }
-            setStored(null)
-            setPassword('')
-        } catch (e) {
-            setError(e instanceof Error ? e.message : String(e))
-        }
-    }
-
     return (
-        <SettingsSection
-            title={`Room password for ${spaceName}`}
-            description="Everyone in the workspace uses the same password. It encrypts team chat and the shared document with AES-256-GCM, and people need it to join. Share it outside Kalynt."
-            actions={stored === undefined ? undefined : active ? <Badge tone="success">Encrypted</Badge> : <Badge>Not encrypted</Badge>}
-        >
-            <Field label="Password" error={error} hint={password && password.length < 12 ? 'Longer is stronger. Twelve or more characters is a good minimum.' : 'Changes apply after peers reconnect.'}>
-                {id => (
-                    <div className="set-inline">
-                        <TextInput
-                            id={id}
-                            type={visible ? 'text' : 'password'}
-                            value={password}
-                            autoComplete="new-password"
-                            placeholder="Choose a password to share with collaborators"
-                            onChange={e => setPassword(e.target.value)}
-                            onKeyDown={e => { if (e.key === 'Enter') save() }}
-                            trailing={<IconButton size="sm" label={visible ? 'Hide password' : 'Show password'} icon={visible ? <EyeOff size={13} /> : <Eye size={13} />} onClick={() => setVisible(v => !v)} />}
-                        />
-                        <Button variant="primary" onClick={save} disabled={!password.trim() || password === stored}>Save password</Button>
-                        <SavedNote show={saved} />
-                    </div>
-                )}
-            </Field>
-            {active && <Button variant="ghost" size="sm" onClick={turnOff}>Turn off the room password</Button>}
-        </SettingsSection>
+        <div className="sec-fp">
+            <code className="sec-fp__code">{formatFingerprint(value)}</code>
+            <IconButton
+                size="sm"
+                label={copied ? `${label} copied` : `Copy ${label}`}
+                icon={copied ? <Check size={13} /> : <Copy size={13} />}
+                onClick={copy}
+            />
+        </div>
     )
+}
+
+function WorkspaceEncryption({ spaceId, spaceName, peer }: { spaceId: string; spaceName: string; peer?: string }) {
+    const owner = roomOwner(spaceId)
+    const [auth, setAuth] = useState(() => p2pService.getRoomAuthInfo(spaceId))
+    const [error, setError] = useState('')
+    const [busy, setBusy] = useState(false)
+    useEffect(() => p2pService.addRoomListener(spaceId, { onAuthChange: setAuth }), [spaceId])
+    const active = auth.status === 'authenticated'
+    const rotate = async () => {
+        setBusy(true)
+        setError('')
+        try { await p2pService.updateRoomKeys(spaceId) }
+        catch (e) { setError(e instanceof Error ? e.message : 'Key rotation failed') }
+        finally { setBusy(false) }
+    }
+    return <SettingsSection title={spaceName} description={owner ? 'Post-quantum OpenMLS room' : 'Local workspace'}
+        actions={<Badge tone={active ? 'success' : 'neutral'}>{active ? `Active · Epoch ${auth.epoch}` : owner ? 'Offline' : 'Local'}</Badge>}>
+        {owner ? <div className="sec-card">
+            <dl className="sec-specs">
+                <div>
+                    <dt>Protocol</dt>
+                    <dd className="mono">{active && auth.suite === 0x0022 ? 'OpenMLS RFC 9420 · Suite 0x0022' : 'Pending MLS handshake'}</dd>
+                </div>
+                <div>
+                    <dt>Primitives</dt>
+                    <dd className="mono">ML-KEM-1024 · AES-256-GCM · SHA-384 · ML-DSA-87</dd>
+                </div>
+            </dl>
+            <div className="sec-card__field">
+                <span className="sec-card__label">Genesis owner fingerprint</span>
+                <FingerprintBox value={owner} label="owner fingerprint" />
+            </div>
+            {!active && auth.reason && <p className="set-note">{auth.reason}</p>}
+            {peer === owner && active && (
+                <div className="sec-card__actions">
+                    <Button size="sm" variant="secondary" icon={<RefreshCw size={13} />} disabled={busy} loading={busy} onClick={rotate}>
+                        Rotate room keys
+                    </Button>
+                </div>
+            )}
+            {error && <p className="k-field__error" role="alert">{error}</p>}
+        </div> : <p className="set-note">Your documents stay local here. Create a fresh v3 room to invite collaborators over Post-Quantum MLS.</p>}
+    </SettingsSection>
 }
 
 function GithubToken() {
@@ -186,8 +163,74 @@ function GithubToken() {
     )
 }
 
+function VaultSettings({ onChange }: { onChange: () => void }) {
+    const api = window.electronAPI?.nativeVault
+    const [status, setStatus] = useState<Awaited<ReturnType<NonNullable<typeof api>['status']>>>()
+    const [passphrase, setPassphrase] = useState('')
+    const [confirmation, setConfirmation] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    useEffect(() => { void api?.status().then(setStatus).catch(() => setError('Native vault unavailable')) }, [api])
+    if (!api) return null
+    const locked = status?.wrapMode === 'passphrase' && !status.unlocked
+    const apply = async (lock = false) => {
+        setBusy(true)
+        setError('')
+        try {
+            if (lock) await api.lock()
+            else {
+                const r = await api.passphrase(passphrase, locked ? 'unlock' : 'set')
+                if (!r.success) throw new Error(r.error || 'Vault operation failed')
+            }
+            setPassphrase('')
+            setConfirmation('')
+            setStatus(await api.status())
+            onChange()
+        } catch (e) { setError(e instanceof Error ? e.message : 'Vault operation failed') }
+        finally { setBusy(false) }
+    }
+    const description = status?.wrapMode === 'passphrase'
+        ? `AES-256-GCM-SIV · Argon2id · ${locked ? 'Locked' : 'Unlocked'}`
+        : status?.exists ? 'AES-256-GCM-SIV · OS keychain' : 'Initialize the local credential vault'
+    return (
+        <SettingsSection
+            title="Local vault"
+            description={description}
+            actions={<Badge tone={locked ? 'warning' : status?.exists ? 'success' : 'neutral'}>
+                <Lock size={11} aria-hidden /> {locked ? 'Locked' : status?.exists ? 'Unlocked' : 'Not initialized'}
+            </Badge>}
+        >
+            <div className="sec-card">
+                <Field label={locked ? 'Vault passphrase' : 'New vault passphrase'} error={error || undefined}>
+                    {id => <TextInput id={id} type="password" autoComplete={locked ? 'current-password' : 'new-password'}
+                        value={passphrase} onChange={e => setPassphrase(e.target.value)} />}
+                </Field>
+                {!locked && <Field label="Confirm passphrase">{id => <TextInput id={id} type="password"
+                    autoComplete="new-password" value={confirmation} onChange={e => setConfirmation(e.target.value)} />}</Field>}
+                <div className="sec-card__actions">
+                    <Button variant="primary" size="sm" disabled={busy || !passphrase || (!locked && passphrase !== confirmation)} onClick={() => apply()}>
+                        {locked ? 'Unlock vault' : 'Set vault passphrase'}
+                    </Button>
+                    {status?.wrapMode === 'passphrase' && !locked &&
+                        <Button variant="ghost" size="sm" disabled={busy} onClick={() => apply(true)}>Lock vault</Button>}
+                </div>
+            </div>
+        </SettingsSection>
+    )
+}
+
 export function SecuritySettings() {
     const currentSpace = useAppStore(s => s.currentSpace)
+    const api = window.electronAPI?.nativeVault
+    const [peer, setPeer] = useState<string>()
+    const [roots, setRoots] = useState<string[]>([])
+    const [revision, setRevision] = useState(0)
+    useEffect(() => {
+        let live = true
+        void api?.identity().then(id => { if (live) setPeer(id.peerId) }).catch(() => { if (live) setPeer(undefined) })
+        void api?.trustRoots().then(ids => { if (live) setRoots(ids) }).catch(() => { if (live) setRoots([]) })
+        return () => { live = false }
+    }, [api, revision])
     const [backendWarning, setBackendWarning] = useState<string | null>(null)
 
     useEffect(() => {
@@ -197,11 +240,11 @@ export function SecuritySettings() {
                 if (!live || !status) return
                 if (status.isBasicText) {
                     setBackendWarning(
-                        'Linux Secret Service (GNOME Keyring or KWallet) is not active. Kalynt will refuse to store secrets using Electron’s insecure basic_text backend. Enable and unlock a desktop keyring, then restart Kalynt.'
+                        'Linux Secret Service (GNOME Keyring or KWallet) is not active. Kalynt will refuse to store secrets using Electron’s insecure basic_text backend. Unlock a desktop keyring or set a vault passphrase.'
                     )
                 } else if (!status.secure) {
                     setBackendWarning(
-                        `OS credential encryption is currently unavailable (backend: ${status.backend || 'unknown'}). Secrets cannot be persisted securely until a system keychain is available.`
+                        `OS credential encryption is currently unavailable (backend: ${status.backend || 'unknown'}). Unlock the vault or set a passphrase to enable storage.`
                     )
                 } else {
                     setBackendWarning(null)
@@ -212,7 +255,29 @@ export function SecuritySettings() {
     }, [])
 
     return (
-        <SettingsPage title="Security" description="API keys and tokens live in your operating system's keychain, not in plain files.">
+        <SettingsPage title="Security" description="Post-quantum local vault, composite device identity, and encrypted P2P rooms.">
+            <VaultSettings onChange={() => setRevision(v => v + 1)} />
+            <SettingsSection
+                title="Device identity"
+                description="Composite Ed25519 + ML-DSA-87 signing keypair stored in the native Rust vault."
+                actions={peer ? <Badge tone="agent"><KeyRound size={11} aria-hidden /> Composite PQ</Badge> : undefined}
+            >
+                <div className="sec-card">
+                    {peer
+                        ? <FingerprintBox value={peer} label="device fingerprint" />
+                        : <p className="set-note">Unlock the native vault to view your device fingerprint.</p>}
+                </div>
+            </SettingsSection>
+            <SettingsSection
+                title="Update and plugin signing roots"
+                description="Offline SLH-DSA-SHAKE-256s root keys pinned inside the native binary (SHA3-256 fingerprints)."
+                actions={roots.length ? <Badge tone="success"><ShieldCheck size={11} aria-hidden /> Pinned</Badge> : undefined}
+            >
+                <div className="sec-card">
+                    {roots.length ? roots.map(root => <FingerprintBox key={root} value={root} label="signing root fingerprint" />)
+                        : <p className="set-note">Signing roots unavailable.</p>}
+                </div>
+            </SettingsSection>
             {backendWarning && (
                 <SettingsSection
                     title="System keychain warning"
@@ -222,8 +287,8 @@ export function SecuritySettings() {
                 </SettingsSection>
             )}
             {currentSpace
-                ? <WorkspaceEncryption key={currentSpace.id} spaceId={currentSpace.id} spaceName={currentSpace.name} />
-                : <p className="set-note">Open a workspace to set its room password.</p>}
+                ? <WorkspaceEncryption peer={peer} key={currentSpace.id} spaceId={currentSpace.id} spaceName={currentSpace.name} />
+                : <p className="set-note">Open a workspace to view its room security.</p>}
             <GithubToken />
         </SettingsPage>
     )

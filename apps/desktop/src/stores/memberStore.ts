@@ -2,6 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  */
 // Member Store - Workspace member management with roles and permissions
+import { roomOwner } from '../services/secureRoomId'
 import { create } from 'zustand'
 import { persist } from 'zustand/middleware'
 import {
@@ -119,6 +120,7 @@ export const useMemberStore = create<MemberState>()(
             },
 
             initializeSpace: (spaceId) => {
+                if (roomOwner(spaceId)) return // MLS membership is initialized after native admission.
                 const { spaceMembers, userId, displayName } = get()
 
                 if (!spaceMembers[spaceId]) {

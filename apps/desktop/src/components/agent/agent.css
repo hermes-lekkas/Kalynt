@@ -492,3 +492,36 @@
     flex-direction: column;
     gap: var(--sp-1);
 }
+
+.composer__plan-toggle,
+.composer__rules-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-pill);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--text-3);
+    border: 1px solid var(--glass-border);
+    background: var(--glass-card);
+    white-space: nowrap;
+    transition: background var(--dur-1) var(--ease), border-color var(--dur-1) var(--ease), color var(--dur-1) var(--ease);
+}
+
+.composer__plan-toggle:hover {
+    background: var(--hover);
+    color: var(--text);
+}
+
+.composer__plan-toggle.is-active {
+    background: var(--agent-soft);
+    border-color: var(--agent-line);
+    color: var(--agent);
+}
+
+.composer__rules-pill {
+    color: var(--text-2);
+    cursor: default;
+}

@@ -62,7 +62,7 @@ async function loadShutdownBundle() {
                         export const powerMonitor = { on: () => {}, off: () => {}, removeListener: () => {} };
                         export const ipcMain = { handle: () => {} };
                         export const shell = { openExternal: async () => {} };
-                        export const safeStorage = { isEncryptionAvailable: () => false };
+                        export const clipboard = {}; export const dialog = {}; export const safeStorage = { isEncryptionAvailable: () => false };
                         export class BrowserWindow { static getAllWindows() { return []; } }
                     `
                 }))

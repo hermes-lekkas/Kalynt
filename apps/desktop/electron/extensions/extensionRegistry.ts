@@ -10,6 +10,7 @@ import * as fs from 'fs'
 
 // Extension metadata
 export interface ExtensionMetadata {
+  trustStatus?: 'verified' | 'unsigned'
   id: string
   name: string
   displayName: string

@@ -2,7 +2,7 @@
  * SPDX-License-Identifier: AGPL-3.0-only
  *
  * Peer-to-peer team chat stored in the workspace's shared document,
- * end-to-end encrypted when the workspace has a room password.
+ * protected by the MLS room session. Legacy chat records may also have an inner message envelope.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAppStore } from '../../../stores/appStore'
@@ -12,10 +12,10 @@ import { useYDoc, useYArray, useAwareness, getSpaceDocument } from '../../../hoo
 import { usePermissions } from '../../../hooks/usePermissions'
 import {
     encryptionService,
-    ROOM_ENCRYPTION_PROTOCOL_VERSION,
     type EncryptedPayload
 } from '../../../services/encryptionService'
 import { disableRoomEncryption, initializeRoomEncryption } from '../../../services/encryptedProvider'
+import { roomOwner } from '../../../services/secureRoomId'
 import { normalizeRoomId, p2pService } from '../../../services/p2pService'
 import {
     clearRoomPassword,
@@ -52,7 +52,7 @@ export function classifyDecryptFailure(
 ): DecryptFailureReason {
     if (
         authStatus === 'protocol-mismatch' ||
-        message.encryptionVersion !== ROOM_ENCRYPTION_PROTOCOL_VERSION
+        message.encryptionVersion !== 2
     ) {
         return 'incompatible-version'
     }
@@ -91,6 +91,7 @@ export function useTeamChat(spaceId: string, visible: boolean) {
         setFailed(new Set())
         setUnread(0)
         setEncrypted(encryptionService.hasRoomKey(normalizedSpaceId))
+        if (roomOwner(normalizedSpaceId)) return
 
         const unsubKeyChange = encryptionService.onKeyChange((changedRoomId, hasKey) => {
             if (!live || normalizeRoomId(changedRoomId) !== normalizedSpaceId) return
@@ -283,6 +284,11 @@ export function useTeamChat(spaceId: string, visible: boolean) {
         const value = candidatePassword
         const normalizedId = normalizeRoomId(spaceId)
         try {
+            if (roomOwner(normalizedId)) {
+                await p2pService.reconnect(normalizedId, value, doc ?? getSpaceDocument(normalizedId))
+                const result = await p2pService.waitForRoomAuth(normalizedId, 90000)
+                return { ok: result.status === 'authenticated', error: result.reason || 'The room owner has not admitted this device.' }
+            }
             await initializeRoomEncryption(normalizedId, value)
             const targetDoc = doc ?? getSpaceDocument(normalizedId)
             await p2pService.reconnect(normalizedId, value, targetDoc)
@@ -323,7 +329,12 @@ export function useTeamChat(spaceId: string, visible: boolean) {
             replyToSender: replyTo.own ? userName : (replyTo.sender || 'Someone')
         } : undefined
         const id = crypto.randomUUID()
-        const roomRequiresEncryption = encrypted || authInfo.status !== 'unencrypted'
+        const mls = Boolean(roomOwner(spaceId))
+        if (mls && authInfo.status !== 'authenticated') {
+            addNotification('Wait for room admission before sending a message.', 'error')
+            return
+        }
+        const roomRequiresEncryption = !mls && encrypted
         const key = encryptionService.getRoomKey(spaceId)
 
         if (roomRequiresEncryption && !key) {
@@ -331,7 +342,7 @@ export function useTeamChat(spaceId: string, visible: boolean) {
             return
         }
 
-        if (key) {
+        if (!mls && key) {
             // Keep replyToContent and replyToSender strictly inside the AES-GCM ciphertext
             const payload = await encryptionService.encrypt(
                 JSON.stringify({ text: body, ...(reply ?? {}) }),
@@ -353,7 +364,7 @@ export function useTeamChat(spaceId: string, visible: boolean) {
                 ...(reply ? { replyToId: reply.replyToId } : {}),
                 content: JSON.stringify(payload),
                 encrypted: true,
-                encryptionVersion: ROOM_ENCRYPTION_PROTOCOL_VERSION
+                encryptionVersion: 2
             })
         } else {
             push({
@@ -371,7 +382,7 @@ export function useTeamChat(spaceId: string, visible: boolean) {
 
     return {
         messages, send, typing, typingPeople, people,
-        encrypted, synced, peerCount, authInfo, retryPassword,
+        encrypted: encrypted || authInfo.status === 'authenticated', synced, peerCount, authInfo, retryPassword,
         canChat: canChat && !isBanned, unread
     }
 }

@@ -38,13 +38,6 @@ export default function CollaborationDialog() {
     const tab = tabs.some(t => t.id === collab.activeTab) ? collab.activeTab : tabs[0].id
     const status = collab.connectionStatus
 
-    const openSecurity = () => {
-        closeCollaboration()
-        const app = useAppStore.getState()
-        app.setSettingsTab('security')
-        app.setShowSettings(true)
-    }
-
     return (
         <Dialog
             open
@@ -112,7 +105,7 @@ export default function CollaborationDialog() {
                             </div>
                         )}
                         {tab === 'invite' && currentSpace && (
-                            <InviteSection spaceId={currentSpace.id} onGenerateLink={collab.generateInviteLink} onOpenSecurity={openSecurity} />
+                            <InviteSection spaceId={currentSpace.id} onGenerateLink={collab.generateInviteLink} />
                         )}
                         {tab === 'join' && (
                             <JoinSection onJoin={collab.handleJoin} isJoining={collab.isJoining} error={collab.joinError} onJoined={closeCollaboration} />

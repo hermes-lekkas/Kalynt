@@ -9,7 +9,7 @@ import path from 'path'
 import fs from 'fs'
 import { execFile } from 'child_process'
 import { validatePath } from '../utils/pathValidator'
-import { safeEnv } from '../handlers/code-exec/binaries'
+import { clearBinaryCache, findBinary, isAppleStubBinary, safeEnv } from '../handlers/code-exec/binaries'
 import { downloadFile, type DownloadProgress } from './runtimes/http'
 import { installableRuntimes, resolveSource, type RuntimeSource } from './runtimes/sources'
 import { extractArchive, findBinDir, makeExecutable, runRustup, rustupInstallerFilename, versionOf } from './runtimes/installer'
@@ -146,7 +146,14 @@ export class RuntimeManager {
             }
 
             const version = (await versionOf(versionExe, safeId, env)) ?? source.version
-            recordRuntime(safeId, { version, installPath, binDirs: [binDir], env })
+            const binDirs = [binDir]
+            // On Windows, standalone CPython puts pip/wheel/pytest in <python>/Scripts.
+            if (safeId === 'python' && process.platform === 'win32') {
+                const scriptsDir = path.join(binDir, 'Scripts')
+                if (fs.existsSync(scriptsDir)) binDirs.push(scriptsDir)
+            }
+            recordRuntime(safeId, { version, installPath, binDirs, env })
+            clearBinaryCache()
             onLog?.(`Installed ${safeId} ${version}. Kalynt's terminals and Run use it now.`)
             return { success: true, installPath }
         } catch (error) {
@@ -173,6 +180,7 @@ export class RuntimeManager {
             const safeInstallPath = validatePath(this.runtimesDir, managed.installPath)
             fs.rmSync(safeInstallPath, { recursive: true, force: true })
             forgetRuntime(safeId)
+            clearBinaryCache()
             return { success: true }
         } catch (error) {
             return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -187,10 +195,18 @@ export class RuntimeManager {
         if (runtimeId === 'html') return { isInstalled: true, version: 'HTML5' }
         const command = VERSION_COMMANDS[runtimeId]
         if (!command) return { isInstalled: false }
+        // On macOS, resolve the binary first so we never spawn /usr/bin/* Apple CLT or JDK
+        // stubs on fresh Macs (which would pop up modal macOS installer dialogs).
+        let executable = command[0]
+        if (process.platform === 'darwin') {
+            const resolved = await findBinary(command[0])
+            if (!resolved || isAppleStubBinary(resolved)) return { isInstalled: false }
+            executable = resolved
+        }
         return new Promise(resolve => {
             const isWin = process.platform === 'win32'
             const isErlangOnWin = isWin && runtimeId === 'erlang'
-            const cmd = isErlangOnWin ? ['erl', '-version'] : command
+            const cmd = isErlangOnWin ? ['erl', '-version'] : [executable, ...command.slice(1)]
             execFile(cmd[0], cmd.slice(1), { timeout: 8000, windowsHide: true, env: safeEnv(), shell: isWin }, (error, stdout, stderr) => {
                 if (error) return resolve({ isInstalled: false })
                 const combined = `${stdout}${stderr}`

@@ -75,9 +75,20 @@ rl.on('line', (line) => {
 
     const mgr = new mod.McpManager({ userDataPath: userData, getWorkspace: () => workspace })
     try {
-        const servers = await mgr.refresh()
-        assert.equal(servers.length, 1)
-        assert.equal(servers[0].id, 'demo-server')
+        // Newly discovered workspace MCP servers must NOT auto-spawn without explicit user approval.
+        const discovered = await mgr.refresh()
+        assert.equal(discovered.length, 1)
+        assert.equal(discovered[0].id, 'demo-server')
+        assert.equal(discovered[0].enabled, false)
+        assert.equal(discovered[0].connected, false)
+        assert.equal(discovered[0].toolCount, 0)
+        assert.equal(mgr.listTools().length, 0)
+
+        // Explicitly approving/enabling connects over stdio and exposes tools.
+        const approved = await mgr.toggleServer('demo-server', true)
+        assert.equal(approved.ok, true)
+        const servers = mgr.listServers()
+        assert.equal(servers[0].enabled, true)
         assert.equal(servers[0].connected, true)
         assert.equal(servers[0].toolCount, 1)
 

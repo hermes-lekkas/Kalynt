@@ -246,10 +246,27 @@ export interface ElectronAPI {
     close: () => Promise<void>
     isMaximized: () => Promise<boolean>
     onMaximizedChange: (callback: (maximized: boolean) => void) => () => void
+    isFullScreen?: () => Promise<boolean>
+    onFullScreenChange?: (callback: (fullscreen: boolean) => void) => () => void
   }
   nukeProcesses: (level: any) => Promise<{ success: boolean; message?: string; error?: string; status?: 'complete' | 'partial' | 'failed'; errors?: string[] }>
   build: any
   debug: any
+  nativeVault?: {
+    room(method: import('../shared/mls').RoomMethod, params: import('../shared/mls').RoomParams): Promise<import('../shared/mls').RoomReply>
+    trustRoots(): Promise<string[]>
+    identity(): Promise<{ peerId: string; publicKey: string }>
+    peerId(publicKey: string): Promise<string>
+    sign(context: string, data: string): Promise<string>
+    verify(context: string, data: string, signature: string, publicKey: string): Promise<boolean>
+    status(): Promise<{ exists: boolean; unlocked: boolean; wrapMode?: 'os-keychain' | 'passphrase' }>
+    passphrase(value: string, action: 'set' | 'unlock'): Promise<{ success: boolean; error?: string }>
+    lock(): Promise<boolean>
+    encryptRoom(scope: string, update: Uint8Array): Promise<string>
+    decryptRoom(scope: string, ciphertext: string): Promise<Uint8Array>
+    encryptSnapshot(scope: string, data: string): Promise<string>
+    decryptSnapshot(scope: string, data: string): Promise<string>
+  }
   safeStorage: {
     isAvailable: () => Promise<boolean>
     getBackendStatus?: () => Promise<{ available: boolean; backend: string; isBasicText: boolean; secure: boolean }>
@@ -344,6 +361,7 @@ export interface ElectronAPI {
       rawCount?: number
       error?: string
     }>
+    importKey?: (provider: string) => Promise<{ ok: boolean; canceled?: boolean; error?: string }>
     verify: (provider: string, key: string) => Promise<{ ok: boolean; error?: string; status?: number }>
     keyStatus: () => Promise<Partial<Record<import('./types/aiProtocol').ProviderId, boolean>>>
     localServerStatus: () => Promise<import('./types/aiProtocol').LocalServerStatus>

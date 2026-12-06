@@ -847,7 +847,7 @@ export class ExtensionHostManager {
 
   async installExtension(vsixPath: string): Promise<ExtensionMetadata> {
     this.initExtensionsDir()
-    const extensionId = await unpackVsix(vsixPath, this.extensionsDir, async id => {
+    const { id: extensionId, trustStatus } = await unpackVsix(vsixPath, this.extensionsDir, async id => {
       if (this.extensions.get(id)?.isActive) await this.deactivateExtension(id, { disable: false })
     })
     if (this.disabledExtensions.delete(extensionId)) {
@@ -857,6 +857,7 @@ export class ExtensionHostManager {
     await this.scanExtensions()
     const extension = this.extensions.get(extensionId)
     if (!extension) throw new Error(`Failed to verify installation of extension ${extensionId}`)
+    extension.trustStatus = trustStatus
     this.notifyRenderer('contributions-changed', { id: extensionId })
     return extension
   }

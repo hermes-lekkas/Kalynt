@@ -1,3 +1,4 @@
+import type { RoomMethod, RoomParams, RoomReply } from '../../shared/mls'
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
@@ -112,6 +113,46 @@ export interface RustCoreStatus {
     lastError: string | null
 }
 
+type Empty = Record<string, never>
+export interface VaultStatus {
+    exists: boolean
+    unlocked: boolean
+    wrapMode?: 'os-keychain' | 'passphrase'
+    wrappedKey?: string
+}
+type BlobParams = { purpose: 'aime' | 'room-idb'; scope: string; data: string }
+type PublicIdentity = { version: 3; alg: string; peerId: string; publicKey: string }
+type TrustManifestParams = { manifest: string; signature: string; kind: 'release' | 'plugin'; id: string; version: string }
+type CryptoMethods = Record<RoomMethod, [RoomParams & { version?: string }, RoomReply]> & {
+    mls_preview_add: [RoomParams, { epoch: number; result: { peerId: string; cached: RoomReply | null } }]
+    identity_init: [Empty, PublicIdentity]
+    identity_public: [Empty, PublicIdentity]
+    identity_sign: [{ context: string; data: string }, string]
+    identity_verify: [{ context: string; data: string; signature: string; publicKey: string }, boolean]
+    identity_peer_id: [{ publicKey: string }, string]
+    trust_verify_manifest: [TrustManifestParams, boolean]
+    trust_verify_directory: [TrustManifestParams & { path: string }, boolean]
+    trust_verify_file: [TrustManifestParams & { path: string; filename: string }, boolean]
+    crypto_info: [Empty, { version: number; vault: string; kdf: string; hashes: string[]; pinnedRoots: string[] }]
+    hash_sha3_512: [{ data: string }, string]
+    hash_blake3: [{ data: string }, string]
+    blake3_merkle: [{ chunks: string[] }, string]
+    kdf_argon2id: [{ passphrase: string; salt: string; memoryKiB: number }, string]
+    kdf_hkdf_sha512: [{ ikm: string; salt: string; info: string }, string]
+    vault_status: [{ path: string }, VaultStatus]
+    vault_init: [{ path: string } & ({ masterKey: string; wrappedKey: string } | { passphrase: string; memoryKiB: number }), boolean]
+    vault_set_passphrase: [{ passphrase: string; memoryKiB: number }, boolean]
+    vault_unlock: [{ path: string } & ({ masterKey: string } | { passphrase: string }), boolean]
+    vault_lock: [Empty, boolean]
+    vault_set: [{ key: string; value: string }, boolean]
+    vault_get: [{ key: string }, string | null]
+    vault_delete: [{ key: string }, boolean]
+    vault_has: [{ key: string }, boolean]
+    vault_list: [Empty, string[]]
+    vault_encrypt_blob: [BlobParams, string]
+    vault_decrypt_blob: [BlobParams, string]
+}
+
 interface RpcResponseEnvelope {
     id: number | null
     ok: boolean
@@ -151,6 +192,12 @@ function resolveBinaryPath(overridePath?: string): string | null {
 
     const binName = getBinaryFileName()
     const candidates: string[] = []
+
+    // A packaged app only entrusts credentials to its bundled engine.
+    if (process.versions.electron && !process.defaultApp && process.resourcesPath) {
+        const bundled = path.join(process.resourcesPath, 'bin', binName)
+        return isExecutableFile(bundled) ? bundled : null
+    }
 
     const envBin = process.env.KALYNT_CORE_BIN
     if (envBin) {
@@ -301,7 +348,8 @@ export class RustCoreService {
     }
 
     private teardownProcess(proc: ChildProcess | null, reason: string, isCrash: boolean): void {
-        if (proc && this.proc === proc) {
+        if (proc && this.proc !== proc) return
+        if (proc) {
             this.proc = null
         }
         this.resetFraming()
@@ -427,13 +475,17 @@ export class RustCoreService {
         }
     }
 
+    private call<T>(method: string, params: Record<string, unknown>, timeoutMs: number, required: true): Promise<T>
+    private call<T>(method: string, params: Record<string, unknown>, timeoutMs?: number): Promise<T | null>
     private async call<T>(
         method: string,
         params: Record<string, unknown>,
         timeoutMs: number = DEFAULT_TIMEOUT_MS,
+        required = false,
     ): Promise<T | null> {
         const proc = this.ensureProcess()
         if (!proc || !proc.stdin || !proc.stdin.writable) {
+            if (required) throw new Error('Native cryptographic engine unavailable')
             return null
         }
 
@@ -486,12 +538,17 @@ export class RustCoreService {
             return result as T
         } catch (err) {
             this.lastError = err instanceof Error ? err.message : String(err)
+            if (required) throw err
             return null
         } finally {
             if (this.pending.size === 0) {
                 this.setProcessReferenced(this.proc, false)
             }
         }
+    }
+
+    cryptoCall<M extends keyof CryptoMethods>(method: M, params: CryptoMethods[M][0]): Promise<CryptoMethods[M][1]> {
+        return this.call<CryptoMethods[M][1]>(method, params, LONG_TIMEOUT_MS, true)
     }
 
     async ping(): Promise<RustPingResult | null> {

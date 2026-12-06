@@ -49,7 +49,8 @@ export const EDITOR_PREF_DEFAULTS = {
     formatOnSave: false,
     lineNumbers: 'on' as LineNumbersMode,
     renderWhitespace: 'selection' as RenderWhitespaceMode,
-    fontFamily: ''
+    fontFamily: '',
+    inlineBlame: true
 } as const
 
 export interface EditorPrefs {
@@ -66,6 +67,7 @@ export interface EditorPrefs {
     lineNumbers: LineNumbersMode
     renderWhitespace: RenderWhitespaceMode
     fontFamily: string
+    inlineBlame: boolean
 }
 
 interface LayoutState extends EditorPrefs {

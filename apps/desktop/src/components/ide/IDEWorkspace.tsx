@@ -6,12 +6,14 @@
  * wires them together and lays out the regions.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { FileDiff, Sparkles, X } from 'lucide-react'
 import type { editor as MonacoEditor } from 'monaco-editor'
 import type { Space } from '../../stores/appStore'
+import { useAgentSessionStore } from '../../stores/agentSessionStore'
 import { rightPanelVisible, sidebarVisible, useLayoutStore, COMPACT_LAYOUT_QUERY, LAYOUT_LIMITS } from '../../stores/layoutStore'
 import { useEditorStatusStore, type LineEnding } from '../../stores/editorStatusStore'
 import { usePermissions } from '../../hooks/usePermissions'
-import { RegionBoundary, Resizer, Spinner } from '../ui'
+import { Button, IconButton, RegionBoundary, Resizer, Spinner } from '../ui'
 import { AgentPanel } from '../agent/AgentPanel'
 import { RunReview, type RunReviewData } from '../agent/review/RunReview'
 import { useWorkspaceFolder } from './hooks/useWorkspaceFolder'
@@ -56,7 +58,18 @@ export function IDEWorkspace({ space, active }: IDEWorkspaceProps) {
     const { canEdit, canUseAgent } = usePermissions()
     const { folder, switching, openFolder, closeFolder } = useWorkspaceFolder(space.id)
     const [runReview, setRunReview] = useState<(RunReviewData & { folder: string | null }) | null>(null)
+    const [dismissedReviewId, setDismissedReviewId] = useState<string | null>(null)
+    const agentSession = useAgentSessionStore(s => s.current)
+    const agentRevision = useAgentSessionStore(s => s.revision)
+    const latestAgentCheckpoint = useMemo(() => {
+        if (!agentSession || (agentSession.spaceId && agentSession.spaceId !== space.id)) return null
+        const cp = agentSession.checkpoints[agentSession.checkpoints.length - 1]
+        if (!cp || Object.keys(cp.files).length === 0) return null
+        return cp
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [agentSession, agentRevision, space.id])
     const visibleReview = runReview?.folder === folder ? runReview : null
+    const showReviewBar = !!latestAgentCheckpoint && !visibleReview && dismissedReviewId !== latestAgentCheckpoint.runId && !!folder
     const [reveal, setReveal] = useState<RevealTarget | null>(null)
     const [focusedPane, setFocusedPane] = useState<EditorPaneId>('primary')
     const [secondaryPath, setSecondaryPath] = useState<string | null>(null)
@@ -376,6 +389,33 @@ export function IDEWorkspace({ space, active }: IDEWorkspaceProps) {
                         <RunReview key={visibleReview.checkpoint.runId} data={visibleReview} folder={folder} onClose={closeReview} />
                     </RegionBoundary>}
                     <div className="ide__editor-content" hidden={!!visibleReview}>
+                        {showReviewBar && latestAgentCheckpoint && agentSession && (
+                            <div className="agent-review-bar" role="region" aria-label="Recent agent changes">
+                                <div className="agent-review-bar__info">
+                                    <Sparkles size={13} aria-hidden />
+                                    <span className="truncate">
+                                        Agent modified {Object.keys(latestAgentCheckpoint.files).length}{' '}
+                                        {Object.keys(latestAgentCheckpoint.files).length === 1 ? 'file' : 'files'} in its latest run
+                                    </span>
+                                </div>
+                                <div className="agent-review-bar__actions">
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        icon={<FileDiff size={13} />}
+                                        onClick={() => setRunReview({ checkpoint: latestAgentCheckpoint, tools: agentSession.tools, folder })}
+                                    >
+                                        Review diff
+                                    </Button>
+                                    <IconButton
+                                        size="sm"
+                                        label="Dismiss review banner"
+                                        icon={<X size={13} />}
+                                        onClick={() => setDismissedReviewId(latestAgentCheckpoint.runId)}
+                                    />
+                                </div>
+                            </div>
+                        )}
                         <RegionBoundary name="Editor">
                             {switching ? (
                                 <div className="ide__switching"><Spinner label="Opening folder" /></div>

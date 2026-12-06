@@ -13,6 +13,35 @@ import { managedBinDirs } from '../services/runtimes/manifest'
 const isWindows = process.platform === 'win32'
 const isWindowsStoreStub = (p: string) => isWindows && /\\WindowsApps\\/i.test(p)
 
+function buildSearchEnv(): NodeJS.ProcessEnv {
+    const out: NodeJS.ProcessEnv = {}
+    let existing = ''
+    for (const [k, v] of Object.entries(process.env)) {
+        if (k.toLowerCase() === 'path') {
+            if (typeof v === 'string' && v) existing = v
+            continue
+        }
+        out[k] = v
+    }
+    const home = process.env.HOME || ''
+    const unixExtras = isWindows ? [] : [
+        '/opt/homebrew/bin',
+        '/opt/homebrew/sbin',
+        '/usr/local/bin',
+        path.join(home, '.local', 'bin'),
+        path.join(home, '.cargo', 'bin'),
+        path.join(home, 'go', 'bin')
+    ]
+    const parts = [
+        ...managedBinDirs(),
+        ...(process.platform === 'darwin' ? unixExtras : []),
+        ...(existing ? existing.split(path.delimiter) : []),
+        ...(process.platform !== 'darwin' ? unixExtras : [])
+    ].filter(Boolean)
+    out.PATH = Array.from(new Set(parts)).join(path.delimiter)
+    return out
+}
+
 /**
  * Resolves a Python executable consistently across LSP, DAP, and code execution.
  * Checks: explicit preferred path -> workspace virtualenvs (.venv/venv) ->
@@ -41,6 +70,8 @@ export async function resolvePythonExecutable(
             const out = execFileSync(isWindows ? 'where' : 'which', [name], {
                 encoding: 'utf8',
                 timeout: 2000,
+                windowsHide: true,
+                env: buildSearchEnv(),
                 stdio: ['ignore', 'pipe', 'ignore']
             })
             const matches = out

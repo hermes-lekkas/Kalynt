@@ -32,10 +32,11 @@
     gap: var(--sp-3);
     height: var(--control-h);
     padding: 0 var(--sp-4);
-    background: var(--raised);
-    border: 1px solid var(--line-strong);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border-strong);
     border-radius: var(--r-2);
-    transition: border-color var(--dur-1) var(--ease);
+    box-shadow: var(--rim-subtle);
+    transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease), box-shadow var(--dur-1) var(--ease);
     min-width: 0;
 }
 
@@ -148,11 +149,13 @@
     width: 100%;
     height: var(--control-h);
     padding: 0 28px 0 var(--sp-4);
-    background: var(--raised);
-    border: 1px solid var(--line-strong);
+    background: var(--glass-card);
+    border: 1px solid var(--glass-border-strong);
     border-radius: var(--r-2);
+    box-shadow: var(--rim-subtle);
     cursor: pointer;
     text-overflow: ellipsis;
+    transition: border-color var(--dur-1) var(--ease), background var(--dur-1) var(--ease);
 }
 
 .k-select--sm select {

@@ -12,6 +12,7 @@ export const agentApi = {
         cancel: (requestId: string) => ipcRenderer.invoke('ai:cancel', requestId),
         models: (provider: string, refresh?: boolean) => ipcRenderer.invoke('ai:models', provider, refresh),
         verify: (provider: string, key: string) => ipcRenderer.invoke('ai:verify', { provider, key }),
+        importKey: (provider: string) => ipcRenderer.invoke('ai:import-key', provider),
         keyStatus: () => ipcRenderer.invoke('ai:key-status'),
         localServerStatus: () => ipcRenderer.invoke('ai:local-server-status'),
         connectLocalServer: (input: { baseUrl: string; apiKey?: string; contextWindow?: number }) => ipcRenderer.invoke('ai:local-server-connect', input),

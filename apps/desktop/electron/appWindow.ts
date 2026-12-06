@@ -104,6 +104,7 @@ function ensureCspHeaders() {
 // Window management
 export function createAppWindow(): BrowserWindowType {
     const isLinux = process.platform === 'linux'
+    const isMac = process.platform === 'darwin'
 
     ensureCspHeaders()
 
@@ -112,9 +113,12 @@ export function createAppWindow(): BrowserWindowType {
         height: 900,
         minWidth: 800,
         minHeight: 600,
-        frame: isLinux, // Enable frame on Linux for better compatibility
-        titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-        ...(process.platform === 'darwin' && { trafficLightPosition: { x: 16, y: 14 } }),
+        // Keep frame: true on macOS (required by titleBarStyle: 'hiddenInset' so
+        // native traffic lights render cleanly) and on Linux for WM compatibility;
+        // use frameless window with custom WindowControls on Windows.
+        frame: isLinux || isMac,
+        titleBarStyle: isMac ? 'hiddenInset' : 'default',
+        ...(isMac && { trafficLightPosition: { x: 16, y: 14 } }),
         icon: path.join(__dirname, VITE_DEV_SERVER_URL
             ? (isLinux ? '../public/Kalynt.png' : '../public/Kalynt_256x256.ico')
             : (isLinux ? '../dist/Kalynt.png' : '../dist/Kalynt_256x256.ico')),
@@ -163,10 +167,16 @@ export function createAppWindow(): BrowserWindowType {
             sendToWindow(win, 'window:maximized-changed', win.isMaximized())
         }
     }
+    const emitFullScreen = () => {
+        if (!win.isDestroyed()) {
+            sendToWindow(win, 'window:fullscreen-changed', win.isFullScreen())
+            sendToWindow(win, 'window:maximized-changed', win.isMaximized())
+        }
+    }
     win.on('maximize', emitMaximized)
     win.on('unmaximize', emitMaximized)
-    win.on('enter-full-screen', emitMaximized)
-    win.on('leave-full-screen', emitMaximized)
+    win.on('enter-full-screen', emitFullScreen)
+    win.on('leave-full-screen', emitFullScreen)
 
     win.once('ready-to-show', () => {
         win.show()

@@ -5,8 +5,7 @@ import { useState } from 'react'
 import { Check } from 'lucide-react'
 import { useAppStore } from '../../stores/appStore'
 import type { AIProvider } from '../../services/aiService'
-import { verifyKey } from '../../services/agent/aiClient'
-import { Badge, Button, TextInput, confirmAction } from '../ui'
+import { Badge, Button, confirmAction } from '../ui'
 
 interface ApiKeyRowProps {
     provider: AIProvider
@@ -17,49 +16,25 @@ interface ApiKeyRowProps {
 }
 
 /** Add, replace or remove one provider's API key. Keys are checked before saving. */
-export function ApiKeyRow({ provider, name, models, placeholder, consoleUrl }: ApiKeyRowProps) {
-    const { apiKeys, setAPIKey, removeAPIKey } = useAppStore()
+export function ApiKeyRow({ provider, name, models, consoleUrl }: ApiKeyRowProps) {
+    const { apiKeys, loadAPIKeys, removeAPIKey } = useAppStore()
     const hasKey = !!apiKeys[provider]
     const [editing, setEditing] = useState(false)
-    const [value, setValue] = useState('')
     const [checking, setChecking] = useState(false)
     const [error, setError] = useState<string | null>(null)
 
     const save = async () => {
-        const key = value.trim()
-        if (!key) return
-        if (/[\r\n]/.test(key)) {
-            setError('API keys cannot contain line breaks. Paste the key on a single line.')
-            return
-        }
         setChecking(true)
         setError(null)
         try {
-            const result = await verifyKey(provider, key)
-            if (!result.ok) {
-                const detail = result.error?.replace(/\s*Check the API key.*$/, '')
-                setError(result.status === 401 || result.status === 403
-                    ? `${name} could not authorize this key. Check the key and its permissions.${detail ? ` ${detail}` : ''}`
-                    : result.status === 429
-                        ? `${name} is limiting requests or your account has no available quota. Check your provider's billing and try again later.`
-                        : result.status && result.status >= 500
-                            ? `${name} is temporarily unavailable. Try again later; this does not mean your key is invalid.`
-                            : detail || `Couldn't verify this key. Check your connection and try again.`)
-                return
-            }
-        } catch {
-            setError(`Couldn't reach ${name} to check the key. Check your connection and try again.`)
-            return
-        } finally {
-            setChecking(false)
-        }
-        try {
-            await setAPIKey(provider, key)
+            const result = await window.electronAPI?.ai?.importKey?.(provider)
+            if (result?.canceled) return
+            if (!result?.ok) throw new Error(result?.error || 'Open Kalynt Desktop to import your API key.')
+            await loadAPIKeys()
             setEditing(false)
-            setValue('')
         } catch (e) {
-            setError(e instanceof Error ? e.message : 'The key could not be saved.')
-        }
+            setError(e instanceof Error ? e.message : 'The API key could not be saved.')
+        } finally { setChecking(false) }
     }
 
     const remove = async () => {
@@ -86,28 +61,17 @@ export function ApiKeyRow({ provider, name, models, placeholder, consoleUrl }: A
             </div>
             {editing ? (
                 <div className="key-row__edit">
-                    <TextInput
-                        type="password"
-                        mono
-                        autoFocus
-                        value={value}
-                        placeholder={placeholder}
-                        aria-label={`${name} API key`}
-                        invalid={!!error}
-                        disabled={checking}
-                        onChange={e => { setValue(e.target.value); setError(null) }}
-                        onKeyDown={e => { if (e.key === 'Enter') save(); if (e.key === 'Escape') { e.stopPropagation(); setEditing(false) } }}
-                    />
+                    <p className="key-row__hint">Copy your API key to the clipboard, then import it into the vault.</p>
                     <div className="key-row__buttons">
-                        <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setValue(''); setError(null) }} disabled={checking}>Cancel</Button>
-                        <Button size="sm" variant="primary" loading={checking} disabled={!value.trim()} onClick={save}>
-                            {checking ? 'Checking' : 'Save key'}
+                        <Button size="sm" variant="ghost" onClick={() => { setEditing(false); setError(null) }} disabled={checking}>Cancel</Button>
+                        <Button size="sm" variant="primary" loading={checking} onClick={save}>
+                            {checking ? 'Checking' : 'Import from clipboard'}
                         </Button>
                     </div>
                     {error ? <p className="key-row__error" role="alert">{error}</p> : (
                         <p className="key-row__hint">
                             Create a key in your <a href={consoleUrl} onClick={e => { e.preventDefault(); window.electronAPI?.shell?.openExternal?.(consoleUrl) }}>{name} console</a>.
-                            It is stored in your system keychain.
+
                         </p>
                     )}
                 </div>

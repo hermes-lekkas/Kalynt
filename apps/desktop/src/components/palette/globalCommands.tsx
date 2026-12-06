@@ -9,6 +9,7 @@ import { useUiStore } from '../../stores/uiStore'
 import { useLayoutStore } from '../../stores/layoutStore'
 import { useUpdateStore } from '../../stores/updateStore'
 import { openFolderAsWorkspace } from '../home/workspaceActions'
+import { useNotificationStore } from '../../stores/notificationStore'
 import { promptText } from '../ui'
 
 export function globalCommands(): IDECommand[] {
@@ -21,7 +22,12 @@ export function globalCommands(): IDECommand[] {
         {
             id: 'workspace.new', title: 'New workspace…', category: 'workspace', icon: 'Plus', action: async () => {
                 const name = await promptText({ title: 'New workspace', label: 'Workspace name', confirmLabel: 'Create workspace' })
-                if (name) app.setCurrentSpace(app.createSpace(name))
+                if (!name) return
+                try {
+                    app.setCurrentSpace(await app.createSpace(name))
+                } catch (error) {
+                    useNotificationStore.getState().addNotification(error instanceof Error ? error.message : 'Workspace creation failed.', 'error')
+                }
             }
         },
         { id: 'workspace.openFolder', title: 'Open folder as workspace…', category: 'workspace', icon: 'FolderOpen', action: () => { openFolderAsWorkspace() } },

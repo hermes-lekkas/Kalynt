@@ -23,7 +23,7 @@ import {
     debugAdapterConfigurations,
     resolvePythonExecutable
 } from './languageConfigs'
-import { findBinary, wrapWindowsCommand } from '../handlers/code-exec/binaries'
+import { enhancedPath, findBinary, readEnvPath, setEnvPath, wrapWindowsCommand } from '../handlers/code-exec/binaries'
 import { managedEnv, withManagedPath } from '../services/runtimes/manifest'
 import { DebugAdapterGateway } from './debugGateway'
 import type { LanguageServerConfig, DebugAdapterConfig } from './languageConfigs'
@@ -251,13 +251,12 @@ export class LanguageRuntimeGateway extends EventEmitter {
 
         try {
             const wrapped = wrapWindowsCommand(resolvedCommand, resolvedArgs)
-            const basePath = config.env?.PATH ?? process.env.PATH ?? ''
-            const env: NodeJS.ProcessEnv = {
+            const basePath = readEnvPath(config.env) || enhancedPath()
+            const env: NodeJS.ProcessEnv = setEnvPath({
                 ...process.env,
                 ...managedEnv(),
-                ...config.env,
-                PATH: withManagedPath(basePath)
-            }
+                ...config.env
+            }, withManagedPath(basePath))
             serverProcess = spawn(wrapped.command, wrapped.args, {
                 cwd: options.workspacePath,
                 env,

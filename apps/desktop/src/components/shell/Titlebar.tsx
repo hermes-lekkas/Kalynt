@@ -1,6 +1,7 @@
 /*
  * SPDX-License-Identifier: AGPL-3.0-only
  */
+import { useEffect, useState } from 'react'
 import { Puzzle, Search, Settings } from 'lucide-react'
 import { useAppStore } from '../../stores/appStore'
 import { useLayoutStore, type MainView } from '../../stores/layoutStore'
@@ -34,9 +35,19 @@ export function Titlebar() {
     const openPalette = useUiStore(s => s.openPalette)
     const openExtensions = useUiStore(s => s.openExtensions)
     const platform = getPlatform()
+    const [fullScreen, setFullScreen] = useState(false)
+
+    useEffect(() => {
+        if (platform !== 'darwin') return
+        const wc = window.electronAPI?.window
+        let alive = true
+        void wc?.isFullScreen?.().then((v: boolean) => { if (alive) setFullScreen(Boolean(v)) }).catch(() => undefined)
+        const off = wc?.onFullScreenChange?.((v: boolean) => setFullScreen(Boolean(v)))
+        return () => { alive = false; off?.() }
+    }, [platform])
 
     return (
-        <header className={`titlebar drag-region titlebar--${platform}`}>
+        <header className={`titlebar drag-region titlebar--${platform}${fullScreen ? ' titlebar--fullscreen' : ''}`}>
             <div className="titlebar__start">
                 <button
                     type="button"
