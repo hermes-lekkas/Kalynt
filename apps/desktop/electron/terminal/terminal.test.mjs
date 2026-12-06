@@ -51,7 +51,7 @@ test('ShellIntegrationService: sanitizes IDs, scripts Bash/Zsh hooks, parses spl
     assert.ok(path.basename(bashPrep.args[1]).startsWith('kalynt-bash-term_______1-'))
 
     const zshPrep = svc.prepareSpawn('term-zsh', '/bin/zsh', { PATH: '/usr/bin' })
-    assert.deepEqual(zshPrep.args, [])
+    assert.deepEqual(zshPrep.args, process.platform === 'darwin' ? ['-l'] : [])
     assert.ok(zshPrep.env.ZDOTDIR && fsSync.existsSync(path.join(zshPrep.env.ZDOTDIR, '.zshrc')))
 
     // Split OSC 633 chunks + exitCode 0 + command recording
