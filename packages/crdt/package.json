@@ -13,7 +13,7 @@
         "test": "tsc --noEmit"
     },
     "dependencies": {
-        "yjs": "^13.6.0",
+        "yjs": "^13.6.33",
         "y-indexeddb": "^9.0.0"
     },
     "devDependencies": {
