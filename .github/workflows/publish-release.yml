@@ -45,18 +45,19 @@ jobs:
           fi
 
           mkdir -p /tmp/kalynt-artifacts /tmp/kalynt-release
-          gh run download "$BUILD_RUN_ID" -D /tmp/kalynt-artifacts
+          gh run download "$BUILD_RUN_ID" -R "$GITHUB_REPOSITORY" -D /tmp/kalynt-artifacts
           cp /tmp/kalynt-artifacts/*/* /tmp/kalynt-release/
 
           cd /tmp/kalynt-release
           sha256sum *.exe *.dmg *.zip *.AppImage *.deb > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" --clobber /tmp/kalynt-release/*
-            gh release edit "$RELEASE_TAG" --draft=false --latest
+          if gh release view "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --clobber /tmp/kalynt-release/*
+            gh release edit "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" --draft=false --latest
           else
             gh release create "$RELEASE_TAG" \
+              -R "$GITHUB_REPOSITORY" \
               --latest \
               --title "Kalynt $RELEASE_TAG" \
               --generate-notes \
