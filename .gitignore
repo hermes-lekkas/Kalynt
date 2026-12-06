@@ -19,6 +19,7 @@ node_modules/
 .github/workflows/*
 !.github/workflows/build.yml
 !.github/workflows/pages.yml
+!.github/workflows/publish-release.yml
 !.github/workflows/security-audit.yml
 !.github/workflows/verify.yml
 

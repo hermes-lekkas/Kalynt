@@ -1,0 +1,64 @@
+name: Publish GitHub Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (e.g. v3.0.0)'
+        required: true
+        type: string
+      run_id:
+        description: 'Build Installers workflow run ID'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Download build artifacts and publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          BUILD_RUN_ID: ${{ inputs.run_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[A-Za-z0-9._-]+)?$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          if [[ ! "$BUILD_RUN_ID" =~ ^[0-9]+$ ]]; then
+            echo "Invalid run_id: $BUILD_RUN_ID" >&2
+            exit 1
+          fi
+
+          mkdir -p /tmp/kalynt-artifacts /tmp/kalynt-release
+          gh run download "$BUILD_RUN_ID" -D /tmp/kalynt-artifacts
+          cp /tmp/kalynt-artifacts/*/* /tmp/kalynt-release/
+
+          cd /tmp/kalynt-release
+          sha256sum *.exe *.dmg *.zip *.AppImage *.deb > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --clobber /tmp/kalynt-release/*
+            gh release edit "$RELEASE_TAG" --draft=false --latest
+          else
+            gh release create "$RELEASE_TAG" \
+              --latest \
+              --title "Kalynt $RELEASE_TAG" \
+              --generate-notes \
+              /tmp/kalynt-release/*
+          fi
