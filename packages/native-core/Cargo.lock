@@ -31,7 +31,6 @@ dependencies = [
  "cfg-if",
  "cipher 0.4.4",
  "cpufeatures 0.2.17",
- "zeroize",
 ]
 
 [[package]]
@@ -43,6 +42,7 @@ dependencies = [
  "cipher 0.5.2",
  "cpubits",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -145,7 +145,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -1196,7 +1196,7 @@ dependencies = [
 name = "kalynt-core"
 version = "3.0.0"
 dependencies = [
- "aes 0.8.4",
+ "aes 0.9.4",
  "aes-gcm-siv",
  "argon2",
  "base64",

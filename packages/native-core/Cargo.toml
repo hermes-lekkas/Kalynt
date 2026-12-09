@@ -12,7 +12,7 @@ rust-version = "1.94"
 openmls = { git = "https://github.com/openmls/openmls", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_rust_crypto = { git = "https://github.com/openmls/openmls", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["draft-ietf-mls-pq-ciphersuites"] }
 openmls_basic_credential = { git = "https://github.com/openmls/openmls", rev = "d8f4c85cd43e8ee62723e4ba1d28ec618dd90562", features = ["draft-ietf-mls-pq-ciphersuites"] }
-aes = { version = "0.8", features = ["zeroize"] }
+aes = { version = "0.9", features = ["zeroize"] }
 ed25519-dalek = { version = "2.2", features = ["zeroize"] }
 ml-dsa = { version = "0.1.2", features = ["zeroize"] }
 slh-dsa = { version = "0.2", features = ["zeroize"] }
