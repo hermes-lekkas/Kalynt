@@ -35,7 +35,7 @@
         "node-llama-cpp": "^3.22.3",
         "node-pty": "^1.1.0",
         "simple-git": "^4.1.0",
-        "ws": "^8.21.0"
+        "ws": "^8.23.1"
     },
     "devDependencies": {
         "@anthropic-ai/sdk": "^0.135.0",
