@@ -77,7 +77,7 @@
         "web-tree-sitter": "^0.26.5",
         "y-indexeddb": "^9.0.0",
         "y-webrtc": "^10.3.0",
-        "yjs": "^13.6.0",
+        "yjs": "^13.6.33",
         "zustand": "^4.4.0"
     },
     "overrides": {

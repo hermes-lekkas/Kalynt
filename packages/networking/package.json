@@ -15,7 +15,7 @@
     "dependencies": {
         "simple-peer": "^9.11.1",
         "y-webrtc": "^10.3.0",
-        "yjs": "^13.6.0"
+        "yjs": "^13.6.33"
     },
     "devDependencies": {
         "@types/simple-peer": "^9.11.0",
